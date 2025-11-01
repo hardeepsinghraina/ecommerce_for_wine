@@ -106,3 +106,4 @@ Create `.env.local` files in both frontend and backend directories with the requ
 ## License
 
 Private - All rights reserved# ecommerce_for_wine
+# ecommerce_for_wine
