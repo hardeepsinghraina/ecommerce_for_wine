@@ -5,7 +5,6 @@ yarn-debug.log*
 yarn-error.log*
 
 # Production builds
-frontend/.next/
 frontend/out/
 backend/dist/
 *.tsbuildinfo
@@ -60,8 +59,7 @@ jspm_packages/
 .cache
 .parcel-cache
 
-# next.js build output
-.next
+# Removed .next as per requirements
 
 # nuxt.js build output
 .nuxt
@@ -105,3 +103,57 @@ Thumbs.db
 # Uploads
 backend/uploads/*
 !backend/uploads/.gitkeep
+
+# Crypto/Payment related
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+
+# Testing
+test-results/
+playwright-report/
+coverage/
+.nyc_output/
+
+# Temporary files
+*.tmp
+*.temp
+.temp/
+
+# Package manager locks (keep package-lock.json but ignore others)
+yarn.lock
+pnpm-lock.yaml
+
+# Build artifacts
+*.map
+*.d.ts.map
+
+# Redis dump
+dump.rdb
+
+# Kubernetes secrets (if any local ones)
+k8s/local/
+k8s/secrets/
+
+# Local development overrides
+docker-compose.local.yml
+.env.override
+
+# Wine product images (if stored locally during development)
+frontend/public/images/products/
+frontend/public/uploads/
+
+# Backup files
+*.backup
+*.bak
+
+# Cache directories
+.cache/
+.parcel-cache/
+.eslintcache
+
+# Monitoring and analytics
+analytics/
+monitoring/logs/
