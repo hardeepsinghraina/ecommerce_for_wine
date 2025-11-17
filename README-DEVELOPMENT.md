@@ -23,7 +23,6 @@ npm run dev
 
 ### Backend (Port 5000)
 - ✅ **Mock Redis**: No Redis server required
-- ✅ **Optional Stripe**: Works without Stripe keys
 - ✅ **Optional Database**: Continues without PostgreSQL
 - ✅ **Relaxed Security**: Input sanitization disabled in dev mode
 

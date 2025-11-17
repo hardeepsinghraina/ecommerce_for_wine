@@ -3,11 +3,7 @@
 export const CRYPTO_CURRENCIES = [
   'BTC',
   'ETH', 
-  'SOL',
-  'DOGE',
-  'LTC',
-  'USDC',
-  'USDT'
+  'USDT_TRC20'
 ] as const
 
 export const FIAT_CURRENCIES = ['EUR', 'USD'] as const
@@ -40,3 +36,6 @@ export const API_ENDPOINTS = {
   PAYMENTS: '/api/payments',
   CRYPTO: '/api/crypto'
 } as const
+
+// Re-export crypto wallet configurations
+export * from './crypto-wallets'

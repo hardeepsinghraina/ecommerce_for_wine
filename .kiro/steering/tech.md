@@ -21,7 +21,6 @@
 
 ## Payment Processing
 - Cryptocurrency payment processors (BitPay, CoinGate)
-- Traditional payment gateway (Stripe)
 - Real-time crypto rate fetching APIs
 
 ## Development Tools

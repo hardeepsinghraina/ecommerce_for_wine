@@ -13,6 +13,9 @@ export interface User {
 // Re-export product types
 export * from './product'
 
+// Re-export crypto payment types
+export * from './crypto-payment'
+
 export interface Order {
   id: string
   userId: string
