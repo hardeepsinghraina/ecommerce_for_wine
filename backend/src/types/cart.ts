@@ -49,8 +49,17 @@ export interface UpdateCartItemRequest {
 export interface CartSummary {
   itemCount: number;
   subtotal: number;
+  tax: number;
+  shipping: number;
+  total: number;
   currency: string;
   items: CartItem[];
+  discounts?: Array<{
+    code: string;
+    amount: number;
+    type: 'percentage' | 'fixed';
+  }>;
+  estimatedDelivery?: string;
 }
 
 export interface CreateOrderFromCartRequest {

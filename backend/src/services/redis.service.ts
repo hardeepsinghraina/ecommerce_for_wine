@@ -345,6 +345,19 @@ class RedisService {
       return []
     }
   }
+
+  public async lrange(key: string, start: number, stop: number): Promise<string[]> {
+    if (this.isMockClient()) {
+      return []
+    }
+
+    try {
+      return await this.client.lRange(key, start, stop)
+    } catch (error) {
+      logger.error('Redis LRANGE error', { key, start, stop, error })
+      return []
+    }
+  }
 }
 
 export const redisService = RedisService.getInstance()

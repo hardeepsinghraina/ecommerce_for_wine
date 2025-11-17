@@ -8,12 +8,12 @@ const router = Router();
 
 // Public routes (with optional auth for personalization)
 router.get('/', optionalAuth, privateSalesController.getPrivateSales);
-router.get('/:id', privateSalesController.getPrivateSale);
+router.get('/:id', privateSalesController.getPrivateSaleById);
 
 // Protected routes
 router.get('/:id/eligibility', 
   authenticateToken, 
-  privateSalesController.checkEligibility
+  privateSalesController.checkUserEligibility
 );
 
 router.post('/:id/purchase', 
@@ -24,14 +24,14 @@ router.post('/:id/purchase',
 
 router.get('/user/purchases', 
   authenticateToken, 
-  privateSalesController.getUserPurchases
+  privateSalesController.getUserPrivateSalePurchases
 );
 
 // Admin routes
 router.post('/access/grant', 
   authenticateToken, 
   validateRequest(privateSalesValidation.grantAccess), 
-  privateSalesController.grantAccess
+  privateSalesController.grantUserAccess
 );
 
 export default router;

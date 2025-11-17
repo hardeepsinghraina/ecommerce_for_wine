@@ -79,4 +79,11 @@ router.get('/inventory/summary',
   adminProductController.getInventorySummary
 )
 
+// Export products (requires view permission)
+router.get('/export',
+  requirePermission(AdminPermission.PRODUCTS_VIEW),
+  logAdminAction('EXPORT_PRODUCTS', 'product'),
+  adminProductController.exportProducts
+)
+
 export default router

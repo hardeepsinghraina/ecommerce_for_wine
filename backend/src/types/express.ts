@@ -11,6 +11,9 @@ declare global {
       }
       sessionId?: string
       requestId?: string
+      apiKey?: any
+      apiVersion?: string
+      apiVersionInfo?: any
     }
   }
 }

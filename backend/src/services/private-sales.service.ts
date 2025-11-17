@@ -1,360 +1,267 @@
-import { PrismaClient } from '@prisma/client';
-import { 
-  PrivateSale, 
-  PrivateSaleAccess, 
-  PrivateSalePurchase,
-  UserEligibilityStatus,
-  EligibilityCriteria
-} from '@/types/private-sales';
-import { logger } from '@/utils/logger';
+import { PrismaClient } from '@prisma/client'
+import { logger } from '@/utils/logger'
 
-const prisma = new PrismaClient();
+const prisma = new PrismaClient()
 
 export class PrivateSalesService {
-  async getActivePrivateSales(): Promise<PrivateSale[]> {
-    try {
-      const sales = await prisma.privateSale.findMany({
-        where: {
-          isActive: true,
-          startDate: { lte: new Date() },
-          endDate: { gte: new Date() }
-        },
-        include: {
-          wine: true
-        },
-        orderBy: { startDate: 'desc' }
-      });
-
-      return sales.map(this.mapToPrivateSale);
-    } catch (error) {
-      logger.error('Error fetching active private sales:', error);
-      throw new Error('Failed to fetch private sales');
+  /**
+   * Get wines available for private sales (simplified)
+   * For now, we'll just return featured wines as "private sales"
+   */
+  async getPrivateSalesWines(filters?: {
+    minPrice?: number
+    maxPrice?: number
+    region?: string
+    vintage?: number
+    limit?: number
+    offset?: number
+  }) {
+    const where: any = {
+      isActive: true,
+      isFeatured: true // Use featured wines as private sales
     }
+    
+    if (filters?.minPrice !== undefined) {
+      where.price = { ...where.price, gte: filters.minPrice }
+    }
+    
+    if (filters?.maxPrice !== undefined) {
+      where.price = { ...where.price, lte: filters.maxPrice }
+    }
+    
+    if (filters?.region) {
+      where.region = { contains: filters.region }
+    }
+    
+    if (filters?.vintage) {
+      where.vintage = filters.vintage
+    }
+
+    return await prisma.wine.findMany({
+      where,
+      orderBy: { price: 'desc' }, // Show most expensive first for private sales
+      take: filters?.limit || 20,
+      skip: filters?.offset || 0
+    })
   }
 
-  async getPrivateSaleById(id: string): Promise<PrivateSale | null> {
-    try {
-      const sale = await prisma.privateSale.findUnique({
-        where: { id },
-        include: {
-          wine: true
-        }
-      });
+  /**
+   * Get private sale wine by ID
+   */
+  async getPrivateSaleWineById(wineId: string) {
+    const wine = await prisma.wine.findUnique({
+      where: { 
+        id: wineId,
+        isActive: true,
+        isFeatured: true // Must be featured to be in private sales
+      }
+    })
 
-      return sale ? this.mapToPrivateSale(sale) : null;
-    } catch (error) {
-      logger.error('Error fetching private sale:', error);
-      throw new Error('Failed to fetch private sale');
+    if (!wine) {
+      throw new Error('Private sale wine not found')
     }
+
+    return wine
   }
 
-  async getUserAccessibleSales(userId: string): Promise<PrivateSale[]> {
+  /**
+   * Check if user has access to private sales
+   * Simplified: check if user is a loyalty member with GOLD or PLATINUM tier
+   */
+  async checkUserAccess(userId: string) {
     try {
-      // Get all active private sales
-      const activeSales = await this.getActivePrivateSales();
-      
-      // Filter sales based on user eligibility
-      const accessibleSales: PrivateSale[] = [];
-      
-      for (const sale of activeSales) {
-        const eligibility = await this.checkUserEligibility(userId, sale.id);
-        if (eligibility.isEligible) {
-          accessibleSales.push(sale);
-        }
-      }
+      const loyaltyMember = await prisma.loyaltyMember.findUnique({
+        where: { userId }
+      })
 
-      return accessibleSales;
-    } catch (error) {
-      logger.error('Error fetching user accessible sales:', error);
-      throw new Error('Failed to fetch accessible sales');
-    }
-  }
-
-  async checkUserEligibility(userId: string, privateSaleId: string): Promise<UserEligibilityStatus> {
-    try {
-      const sale = await this.getPrivateSaleById(privateSaleId);
-      if (!sale) {
-        return {
-          isEligible: false,
-          reasons: [],
-          missingCriteria: ['Private sale not found'],
-          userStats: {
-            totalSpent: 0,
-            loyaltyTier: 'BRONZE',
-            accountAge: 0,
-            previousPurchases: 0
-          }
-        };
-      }
-
-      // Get user statistics
-      const userStats = await this.getUserStats(userId);
-      const criteria = sale.eligibilityCriteria;
-      
-      const reasons: string[] = [];
-      const missingCriteria: string[] = [];
-      let isEligible = true;
-
-      // Check minimum spending requirement
-      if (criteria.minSpent && userStats.totalSpent < criteria.minSpent) {
-        isEligible = false;
-        missingCriteria.push(`Minimum spending of $${criteria.minSpent} required`);
-      } else if (criteria.minSpent) {
-        reasons.push('Meets minimum spending requirement');
-      }
-
-      // Check loyalty tier requirement
-      if (criteria.loyaltyTier && !criteria.loyaltyTier.includes(userStats.loyaltyTier)) {
-        isEligible = false;
-        missingCriteria.push(`Loyalty tier must be one of: ${criteria.loyaltyTier.join(', ')}`);
-      } else if (criteria.loyaltyTier) {
-        reasons.push('Meets loyalty tier requirement');
-      }
-
-      // Check account age requirement
-      if (criteria.minAccountAge && userStats.accountAge < criteria.minAccountAge) {
-        isEligible = false;
-        missingCriteria.push(`Account must be at least ${criteria.minAccountAge} days old`);
-      } else if (criteria.minAccountAge) {
-        reasons.push('Meets account age requirement');
-      }
-
-      // Check previous purchases requirement
-      if (criteria.previousPurchases && userStats.previousPurchases < criteria.previousPurchases) {
-        isEligible = false;
-        missingCriteria.push(`Must have at least ${criteria.previousPurchases} previous purchases`);
-      } else if (criteria.previousPurchases) {
-        reasons.push('Meets previous purchases requirement');
-      }
-
-      // Check whitelist
-      if (criteria.whitelistedUsers && !criteria.whitelistedUsers.includes(userId)) {
-        isEligible = false;
-        missingCriteria.push('User not on whitelist');
-      } else if (criteria.whitelistedUsers?.includes(userId)) {
-        reasons.push('User is whitelisted');
-      }
-
-      // Check invite-only status
-      if (criteria.inviteOnly) {
-        const hasInvite = await this.checkUserInvite(userId, privateSaleId);
-        if (!hasInvite) {
-          isEligible = false;
-          missingCriteria.push('Invitation required');
-        } else {
-          reasons.push('Has valid invitation');
-        }
-      }
+      // Allow access if user is GOLD or PLATINUM tier
+      const hasAccess = loyaltyMember && ['GOLD', 'PLATINUM'].includes(loyaltyMember.tier)
 
       return {
-        isEligible,
-        reasons,
-        missingCriteria,
-        userStats
-      };
+        hasAccess,
+        tier: loyaltyMember?.tier || 'BRONZE',
+        reason: hasAccess ? 'Access granted' : 'Requires GOLD or PLATINUM tier'
+      }
     } catch (error) {
-      logger.error('Error checking user eligibility:', error);
-      throw new Error('Failed to check eligibility');
+      logger.error('Error checking private sales access', {
+        error: error instanceof Error ? error.message : 'Unknown error',
+        userId
+      })
+      return {
+        hasAccess: false,
+        tier: 'BRONZE',
+        reason: 'Error checking access'
+      }
     }
   }
 
-  async grantUserAccess(userId: string, privateSaleId: string, reason: string): Promise<PrivateSaleAccess> {
+  /**
+   * Request access to private sales
+   */
+  async requestAccess(userId: string, reason?: string) {
     try {
-      const access = await prisma.privateSaleAccess.create({
-        data: {
-          userId,
-          privateSaleId,
-          accessGranted: true,
-          accessReason: reason,
-          grantedAt: new Date()
-        }
-      });
+      // For now, just log the request
+      logger.info('Private sales access requested', {
+        userId,
+        reason,
+        requestedAt: new Date()
+      })
 
-      return this.mapToPrivateSaleAccess(access);
+      // In a real implementation, this would create a request record
+      // and notify administrators
+
+      return {
+        success: true,
+        message: 'Access request submitted successfully'
+      }
     } catch (error) {
-      logger.error('Error granting user access:', error);
-      throw new Error('Failed to grant access');
+      logger.error('Error requesting private sales access', {
+        error: error instanceof Error ? error.message : 'Unknown error',
+        userId
+      })
+      throw error
     }
   }
 
-  async purchaseFromPrivateSale(
-    userId: string, 
-    privateSaleId: string, 
-    quantity: number
-  ): Promise<PrivateSalePurchase> {
+  /**
+   * Purchase private sale wine
+   */
+  async purchasePrivateSaleWine(userId: string, wineId: string, quantity: number) {
     try {
-      // Check eligibility
-      const eligibility = await this.checkUserEligibility(userId, privateSaleId);
-      if (!eligibility.isEligible) {
-        throw new Error('User not eligible for this private sale');
+      // Check user access
+      const access = await this.checkUserAccess(userId)
+      if (!access.hasAccess) {
+        throw new Error('Access denied to private sales')
       }
 
-      // Get sale details
-      const sale = await this.getPrivateSaleById(privateSaleId);
-      if (!sale) {
-        throw new Error('Private sale not found');
+      // Check wine availability
+      const wine = await this.getPrivateSaleWineById(wineId)
+      if (wine.stock < quantity) {
+        throw new Error('Insufficient stock')
       }
 
-      // Check availability
-      if (sale.soldQuantity + quantity > sale.maxQuantity) {
-        throw new Error('Insufficient quantity available');
-      }
+      // Create order (simplified)
+      const orderNumber = `PS-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`
+      const unitPrice = wine.price || 0
+      const totalPrice = unitPrice * quantity
 
-      // Create purchase record
-      const purchase = await prisma.privateSalePurchase.create({
+      const order = await prisma.order.create({
         data: {
           userId,
-          privateSaleId,
-          wineId: sale.wineId,
-          quantity,
-          unitPrice: sale.price,
-          totalPrice: sale.price * quantity,
-          currency: sale.currency,
-          status: 'pending',
-          purchasedAt: new Date()
-        }
-      });
-
-      // Update sold quantity
-      await prisma.privateSale.update({
-        where: { id: privateSaleId },
-        data: {
-          soldQuantity: {
-            increment: quantity
+          orderNumber,
+          status: 'PENDING',
+          subtotal: totalPrice,
+          shippingCost: 0, // Free shipping for private sales
+          taxAmount: 0,
+          totalAmount: totalPrice,
+          currency: wine.currency,
+          items: {
+            create: {
+              wineId,
+              quantity,
+              unitPrice: unitPrice || 0,
+              totalPrice
+            }
           }
-        }
-      });
-
-      return this.mapToPrivateSalePurchase(purchase);
-    } catch (error) {
-      logger.error('Error processing private sale purchase:', error);
-      throw new Error(error instanceof Error ? error.message : 'Failed to process purchase');
-    }
-  }
-
-  async getUserPrivateSalePurchases(userId: string): Promise<PrivateSalePurchase[]> {
-    try {
-      const purchases = await prisma.privateSalePurchase.findMany({
-        where: { userId },
+        },
         include: {
-          privateSale: {
+          items: {
             include: {
               wine: true
             }
           }
-        },
-        orderBy: { purchasedAt: 'desc' }
-      });
+        }
+      })
 
-      return purchases.map(this.mapToPrivateSalePurchase);
-    } catch (error) {
-      logger.error('Error fetching user private sale purchases:', error);
-      throw new Error('Failed to fetch purchases');
-    }
-  }
-
-  private async getUserStats(userId: string) {
-    try {
-      // Get user account info
-      const user = await prisma.user.findUnique({
-        where: { id: userId },
-        include: {
-          loyaltyStatus: true,
-          orders: {
-            where: { status: 'DELIVERED' }
+      // Update wine stock
+      await prisma.wine.update({
+        where: { id: wineId },
+        data: {
+          stock: {
+            decrement: quantity
           }
         }
-      });
+      })
 
-      if (!user) {
-        throw new Error('User not found');
-      }
+      logger.info('Private sale purchase created', {
+        orderId: order.id,
+        userId,
+        wineId,
+        quantity,
+        totalPrice
+      })
 
-      // Calculate total spent
-      const totalSpent = user.orders.reduce((sum: number, order: any) => sum + Number(order.totalAmount), 0);
-
-      // Calculate account age in days
-      const accountAge = Math.floor((Date.now() - user.createdAt.getTime()) / (1000 * 60 * 60 * 24));
-
-      return {
-        totalSpent,
-        loyaltyTier: user.loyaltyStatus?.tier || 'BRONZE',
-        accountAge,
-        previousPurchases: user.orders.length
-      };
+      return order
     } catch (error) {
-      logger.error('Error getting user stats:', error);
-      throw new Error('Failed to get user statistics');
+      logger.error('Error purchasing private sale wine', {
+        error: error instanceof Error ? error.message : 'Unknown error',
+        userId,
+        wineId,
+        quantity
+      })
+      throw error
     }
   }
 
-  private async checkUserInvite(userId: string, privateSaleId: string): Promise<boolean> {
-    try {
-      const access = await prisma.privateSaleAccess.findFirst({
+  /**
+   * Get private sales statistics
+   */
+  async getPrivateSalesStats() {
+    const [totalWines, totalValue, averagePrice] = await Promise.all([
+      prisma.wine.count({
         where: {
-          userId,
-          privateSaleId,
-          accessGranted: true,
-          OR: [
-            { expiresAt: null },
-            { expiresAt: { gte: new Date() } }
-          ]
+          isActive: true,
+          isFeatured: true
         }
-      });
+      }),
+      prisma.wine.aggregate({
+        _sum: {
+          price: true
+        },
+        where: {
+          isActive: true,
+          isFeatured: true
+        }
+      }),
+      prisma.wine.aggregate({
+        _avg: {
+          price: true
+        },
+        where: {
+          isActive: true,
+          isFeatured: true
+        }
+      })
+    ])
 
-      return !!access;
-    } catch (error) {
-      logger.error('Error checking user invite:', error);
-      return false;
+    return {
+      totalWines,
+      totalValue: totalValue._sum.price || 0,
+      averagePrice: averagePrice._avg.price || 0
     }
   }
 
-  private mapToPrivateSale(sale: any): PrivateSale {
-    return {
-      id: sale.id,
-      wineId: sale.wineId,
-      title: sale.title,
-      description: sale.description,
-      startDate: sale.startDate,
-      endDate: sale.endDate,
-      maxQuantity: sale.maxQuantity,
-      soldQuantity: sale.soldQuantity,
-      price: Number(sale.price),
-      currency: sale.currency,
-      eligibilityCriteria: sale.eligibilityCriteria as EligibilityCriteria,
-      isActive: sale.isActive,
-      isExclusive: sale.isExclusive,
-      createdAt: sale.createdAt,
-      updatedAt: sale.updatedAt
-    };
-  }
-
-  private mapToPrivateSaleAccess(access: any): PrivateSaleAccess {
-    return {
-      id: access.id,
-      userId: access.userId,
-      privateSaleId: access.privateSaleId,
-      accessGranted: access.accessGranted,
-      accessReason: access.accessReason,
-      grantedAt: access.grantedAt,
-      expiresAt: access.expiresAt
-    };
-  }
-
-  private mapToPrivateSalePurchase(purchase: any): PrivateSalePurchase {
-    return {
-      id: purchase.id,
-      userId: purchase.userId,
-      privateSaleId: purchase.privateSaleId,
-      wineId: purchase.wineId,
-      quantity: purchase.quantity,
-      unitPrice: Number(purchase.unitPrice),
-      totalPrice: Number(purchase.totalPrice),
-      currency: purchase.currency,
-      status: purchase.status,
-      purchasedAt: purchase.purchasedAt
-    };
+  /**
+   * Get user's private sale orders
+   */
+  async getUserPrivateSaleOrders(userId: string) {
+    return await prisma.order.findMany({
+      where: {
+        userId,
+        orderNumber: {
+          startsWith: 'PS-' // Private sale orders start with PS-
+        }
+      },
+      include: {
+        items: {
+          include: {
+            wine: true
+          }
+        }
+      },
+      orderBy: { createdAt: 'desc' }
+    })
   }
 }
 
-export const privateSalesService = new PrivateSalesService();
+export const privateSalesService = new PrivateSalesService()

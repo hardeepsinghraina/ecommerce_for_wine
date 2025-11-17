@@ -2,362 +2,350 @@ import { Request } from 'express'
 import { logger } from '@/utils/logger'
 import { redisService } from '@/services/redis.service'
 
-export interface SecurityEvent {
-  type: SecurityEventType
-  severity: SecuritySeverity
-  ip: string
-  userAgent?: string
-  userId?: string
-  endpoint?: string
-  details?: any
-  timestamp: Date
-}
-
 export enum SecurityEventType {
   FAILED_LOGIN = 'FAILED_LOGIN',
+  ACCOUNT_LOCKED = 'ACCOUNT_LOCKED',
   SUSPICIOUS_REQUEST = 'SUSPICIOUS_REQUEST',
+  XSS_ATTEMPT = 'XSS_ATTEMPT',
+  SQL_INJECTION_ATTEMPT = 'SQL_INJECTION_ATTEMPT',
   RATE_LIMIT_EXCEEDED = 'RATE_LIMIT_EXCEEDED',
   INVALID_TOKEN = 'INVALID_TOKEN',
-  SQL_INJECTION_ATTEMPT = 'SQL_INJECTION_ATTEMPT',
-  XSS_ATTEMPT = 'XSS_ATTEMPT',
   UNAUTHORIZED_ACCESS = 'UNAUTHORIZED_ACCESS',
-  FINANCIAL_ANOMALY = 'FINANCIAL_ANOMALY',
-  BRUTE_FORCE_ATTEMPT = 'BRUTE_FORCE_ATTEMPT',
-  ACCOUNT_LOCKOUT = 'ACCOUNT_LOCKOUT'
+  IP_BLOCKED = 'IP_BLOCKED',
+  BRUTE_FORCE_ATTEMPT = 'BRUTE_FORCE_ATTEMPT'
 }
 
-export enum SecuritySeverity {
-  LOW = 'LOW',
-  MEDIUM = 'MEDIUM',
-  HIGH = 'HIGH',
-  CRITICAL = 'CRITICAL'
+export interface SecurityEvent {
+  type: SecurityEventType
+  severity: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'
+  ip: string
+  userAgent?: string | undefined
+  userId?: string | undefined
+  email?: string | undefined
+  endpoint?: string | undefined
+  method?: string | undefined
+  payload?: any
+  timestamp: string
+  requestId?: string | undefined
 }
 
-/**
- * Security monitoring and threat detection system
- */
-export class SecurityMonitor {
-  private static instance: SecurityMonitor
-  private readonly REDIS_PREFIX = 'security:'
-  private readonly ALERT_THRESHOLDS: Record<SecurityEventType, number> = {
-    [SecurityEventType.FAILED_LOGIN]: 5, // 5 failed attempts
-    [SecurityEventType.RATE_LIMIT_EXCEEDED]: 3, // 3 rate limit violations
-    [SecurityEventType.SUSPICIOUS_REQUEST]: 10, // 10 suspicious requests
-    [SecurityEventType.SQL_INJECTION_ATTEMPT]: 1, // Immediate alert
-    [SecurityEventType.XSS_ATTEMPT]: 1, // Immediate alert
-    [SecurityEventType.INVALID_TOKEN]: 10, // 10 invalid token attempts
-    [SecurityEventType.UNAUTHORIZED_ACCESS]: 5, // 5 unauthorized access attempts
-    [SecurityEventType.FINANCIAL_ANOMALY]: 1, // Immediate alert for financial issues
-    [SecurityEventType.BRUTE_FORCE_ATTEMPT]: 3, // 3 brute force attempts
-    [SecurityEventType.ACCOUNT_LOCKOUT]: 1, // Immediate alert for account lockouts
-  }
+class SecurityMonitor {
+  private readonly BLOCKED_IP_TTL = 24 * 60 * 60 // 24 hours
+  private readonly SUSPICIOUS_ACTIVITY_THRESHOLD = 10
+  private readonly BRUTE_FORCE_THRESHOLD = 20
+  private readonly MONITORING_WINDOW = 60 * 60 // 1 hour
 
-  private constructor() {}
-
-  public static getInstance(): SecurityMonitor {
-    if (!SecurityMonitor.instance) {
-      SecurityMonitor.instance = new SecurityMonitor()
+  /**
+   * Safe Redis operation wrapper
+   */
+  private async safeRedisOperation<T>(operation: () => Promise<T>, fallback: T): Promise<T> {
+    try {
+      return await operation()
+    } catch (error) {
+      if (process.env.NODE_ENV === 'production') {
+        logger.error('Redis operation failed', { error })
+      }
+      return fallback
     }
-    return SecurityMonitor.instance
   }
 
   /**
    * Log a security event
    */
-  public async logSecurityEvent(event: Omit<SecurityEvent, 'timestamp'>): Promise<void> {
-    const fullEvent: SecurityEvent = {
-      ...event,
-      timestamp: new Date()
-    }
-
+  async logSecurityEvent(event: SecurityEvent): Promise<void> {
     try {
-      // Log the event
-      logger.audit('Security event detected:', fullEvent)
+      // Store in Redis for real-time monitoring (with error handling)
+      try {
+        const eventKey = `security_event:${event.type}:${Date.now()}`
+        await redisService.setex(eventKey, this.MONITORING_WINDOW, JSON.stringify(event))
+      } catch (redisError) {
+        // Silently fail Redis operations in development
+        if (process.env.NODE_ENV === 'production') {
+          logger.error('Redis SETEX error', { error: redisError })
+        }
+      }
 
-      // Store in Redis for pattern analysis
-      await this.storeEventInRedis(fullEvent)
+      // Log to application logs
+      logger.audit('Security Event', event)
 
-      // Check if this triggers an alert
-      await this.checkForAlerts(fullEvent)
+      // Check for patterns that require immediate action
+      await this.analyzeSecurityEvent(event)
 
-      // Perform automatic response if needed
-      await this.performAutomaticResponse(fullEvent)
+      // In production, you might want to send to external security monitoring service
+      // await this.sendToSecurityService(event)
 
     } catch (error) {
-      logger.error('Failed to log security event:', { error, event: fullEvent })
+      logger.error('Failed to log security event', { error, event })
     }
   }
 
   /**
    * Log failed login attempt
    */
-  public async logFailedLogin(req: Request, email?: string): Promise<void> {
-    const ip = this.getClientIP(req)
-    
-    await this.logSecurityEvent({
+  async logFailedLogin(email: string, ip: string, userAgent?: string, requestId?: string): Promise<void> {
+    const event: SecurityEvent = {
       type: SecurityEventType.FAILED_LOGIN,
-      severity: SecuritySeverity.MEDIUM,
+      severity: 'MEDIUM',
       ip,
-      userAgent: req.get('User-Agent') || 'unknown',
-      endpoint: req.url,
-      details: { email, method: req.method }
-    })
+      userAgent,
+      email,
+      timestamp: new Date().toISOString(),
+      requestId
+    }
 
-    // Check for brute force attempts
-    await this.checkBruteForceAttempt(ip, email)
+    await this.logSecurityEvent(event)
   }
 
   /**
    * Log suspicious request
    */
-  public async logSuspiciousRequest(req: Request, reason: string): Promise<void> {
-    await this.logSecurityEvent({
+  async logSuspiciousRequest(req: Request, reason: string): Promise<void> {
+    const event: SecurityEvent = {
       type: SecurityEventType.SUSPICIOUS_REQUEST,
-      severity: SecuritySeverity.MEDIUM,
+      severity: 'HIGH',
       ip: this.getClientIP(req),
-      userAgent: req.get('User-Agent') || 'unknown',
+      userAgent: req.get('User-Agent'),
       userId: (req as any).user?.id,
       endpoint: req.url,
-      details: { reason, method: req.method, body: this.sanitizeRequestBody(req.body) }
-    })
+      method: req.method,
+      payload: { reason, body: this.sanitizePayload(req.body) },
+      timestamp: new Date().toISOString(),
+      requestId: req.requestId
+    }
+
+    await this.logSecurityEvent(event)
   }
 
   /**
-   * Log potential SQL injection attempt
+   * Log XSS attempt
    */
-  public async logSQLInjectionAttempt(req: Request, suspiciousInput: string): Promise<void> {
-    await this.logSecurityEvent({
-      type: SecurityEventType.SQL_INJECTION_ATTEMPT,
-      severity: SecuritySeverity.CRITICAL,
-      ip: this.getClientIP(req),
-      userAgent: req.get('User-Agent') || 'unknown',
-      userId: (req as any).user?.id,
-      endpoint: req.url,
-      details: { suspiciousInput, method: req.method }
-    })
-  }
-
-  /**
-   * Log potential XSS attempt
-   */
-  public async logXSSAttempt(req: Request, suspiciousInput: string): Promise<void> {
-    await this.logSecurityEvent({
+  async logXSSAttempt(req: Request, maliciousInput: string): Promise<void> {
+    const event: SecurityEvent = {
       type: SecurityEventType.XSS_ATTEMPT,
-      severity: SecuritySeverity.HIGH,
+      severity: 'HIGH',
       ip: this.getClientIP(req),
-      userAgent: req.get('User-Agent') || 'unknown',
+      userAgent: req.get('User-Agent'),
       userId: (req as any).user?.id,
       endpoint: req.url,
-      details: { suspiciousInput, method: req.method }
-    })
-  }
-
-  /**
-   * Log financial anomaly
-   */
-  public async logFinancialAnomaly(userId: string, details: any): Promise<void> {
-    await this.logSecurityEvent({
-      type: SecurityEventType.FINANCIAL_ANOMALY,
-      severity: SecuritySeverity.HIGH,
-      ip: 'system',
-      userId,
-      details
-    })
-  }
-
-  /**
-   * Check for brute force attempts
-   */
-  private async checkBruteForceAttempt(ip: string, email?: string): Promise<void> {
-    try {
-      const ipKey = `${this.REDIS_PREFIX}failed_login:ip:${ip}`
-      const emailKey = email ? `${this.REDIS_PREFIX}failed_login:email:${email}` : null
-
-      // Increment counters
-      const ipCount = await redisService.incr(ipKey)
-      await redisService.expire(ipKey, 3600) // 1 hour window
-
-      let emailCount = 0
-      if (emailKey) {
-        emailCount = await redisService.incr(emailKey)
-        await redisService.expire(emailKey, 3600)
-      }
-
-      // Check thresholds
-      if (ipCount >= 10 || emailCount >= 5) {
-        await this.logSecurityEvent({
-          type: SecurityEventType.BRUTE_FORCE_ATTEMPT,
-          severity: SecuritySeverity.CRITICAL,
-          ip,
-          details: { ipAttempts: ipCount, emailAttempts: emailCount, email }
-        })
-
-        // Implement temporary IP blocking
-        await this.blockIP(ip, 3600) // Block for 1 hour
-      }
-
-    } catch (error) {
-      logger.error('Failed to check brute force attempt:', { error, ip, email })
+      method: req.method,
+      payload: { maliciousInput: maliciousInput.substring(0, 500) }, // Limit payload size
+      timestamp: new Date().toISOString(),
+      requestId: req.requestId
     }
+
+    await this.logSecurityEvent(event)
   }
 
   /**
-   * Store security event in Redis for analysis
+   * Log SQL injection attempt
    */
-  private async storeEventInRedis(event: SecurityEvent): Promise<void> {
-    try {
-      const key = `${this.REDIS_PREFIX}events:${event.type}:${event.ip}`
-      const eventData = JSON.stringify(event)
-      
-      await redisService.lpush(key, eventData)
-      await redisService.expire(key, 86400) // Keep for 24 hours
-      await redisService.ltrim(key, 0, 99) // Keep only last 100 events
-
-    } catch (error) {
-      logger.error('Failed to store security event in Redis:', { error, event })
+  async logSQLInjectionAttempt(req: Request, maliciousInput: string): Promise<void> {
+    const event: SecurityEvent = {
+      type: SecurityEventType.SQL_INJECTION_ATTEMPT,
+      severity: 'CRITICAL',
+      ip: this.getClientIP(req),
+      userAgent: req.get('User-Agent'),
+      userId: (req as any).user?.id,
+      endpoint: req.url,
+      method: req.method,
+      payload: { maliciousInput: maliciousInput.substring(0, 500) },
+      timestamp: new Date().toISOString(),
+      requestId: req.requestId
     }
-  }
 
-  /**
-   * Check if event triggers security alerts
-   */
-  private async checkForAlerts(event: SecurityEvent): Promise<void> {
-    try {
-      const threshold = this.ALERT_THRESHOLDS[event.type]
-      if (!threshold) return
-
-      const key = `${this.REDIS_PREFIX}events:${event.type}:${event.ip}`
-      const eventCount = await redisService.llen(key)
-
-      if (eventCount >= threshold) {
-        logger.error('Security alert triggered:', {
-          eventType: event.type,
-          ip: event.ip,
-          eventCount,
-          threshold,
-          severity: event.severity
-        })
-
-        // In production, this would trigger alerts to security team
-        // Examples: Send to SIEM, trigger PagerDuty, send Slack notification
-      }
-
-    } catch (error) {
-      logger.error('Failed to check security alerts:', { error, event })
-    }
-  }
-
-  /**
-   * Perform automatic security responses
-   */
-  private async performAutomaticResponse(event: SecurityEvent): Promise<void> {
-    try {
-      switch (event.type) {
-        case SecurityEventType.SQL_INJECTION_ATTEMPT:
-        case SecurityEventType.XSS_ATTEMPT:
-          // Immediately block IP for critical security events
-          await this.blockIP(event.ip, 7200) // Block for 2 hours
-          break
-
-        case SecurityEventType.BRUTE_FORCE_ATTEMPT:
-          // Block IP for brute force attempts
-          await this.blockIP(event.ip, 3600) // Block for 1 hour
-          break
-
-        case SecurityEventType.FINANCIAL_ANOMALY:
-          // Flag user account for review
-          if (event.userId) {
-            await this.flagUserForReview(event.userId, event.details)
-          }
-          break
-      }
-
-    } catch (error) {
-      logger.error('Failed to perform automatic security response:', { error, event })
-    }
-  }
-
-  /**
-   * Block IP address temporarily
-   */
-  private async blockIP(ip: string, duration: number): Promise<void> {
-    try {
-      const key = `${this.REDIS_PREFIX}blocked_ip:${ip}`
-      await redisService.setex(key, duration, 'blocked')
-      
-      logger.warn('IP address blocked:', { ip, duration })
-
-    } catch (error) {
-      logger.error('Failed to block IP:', { error, ip, duration })
-    }
+    await this.logSecurityEvent(event)
   }
 
   /**
    * Check if IP is blocked
    */
-  public async isIPBlocked(ip: string): Promise<boolean> {
-    try {
-      const key = `${this.REDIS_PREFIX}blocked_ip:${ip}`
-      const result = await redisService.get(key)
-      return result === 'blocked'
-
-    } catch (error) {
-      logger.error('Failed to check IP block status:', { error, ip })
-      return false
-    }
+  async isIPBlocked(ip: string): Promise<boolean> {
+    return this.safeRedisOperation(async () => {
+      const blockKey = `blocked_ip:${ip}`
+      const blocked = await redisService.get(blockKey)
+      return blocked !== null
+    }, false)
   }
 
   /**
-   * Flag user account for security review
+   * Block an IP address
    */
-  private async flagUserForReview(userId: string, details: any): Promise<void> {
+  async blockIP(ip: string, reason: string, duration?: number): Promise<void> {
     try {
-      const key = `${this.REDIS_PREFIX}flagged_user:${userId}`
-      const flagData = JSON.stringify({
-        flaggedAt: new Date().toISOString(),
-        reason: 'financial_anomaly',
-        details
-      })
-      
-      await redisService.setex(key, 86400 * 7, flagData) // Flag for 7 days
-      
-      logger.warn('User flagged for security review:', { userId, details })
-
-    } catch (error) {
-      logger.error('Failed to flag user for review:', { error, userId, details })
-    }
-  }
-
-  /**
-   * Get security statistics
-   */
-  public async getSecurityStats(timeframe: number = 3600): Promise<any> {
-    try {
-      const stats: any = {}
-      
-      for (const eventType of Object.values(SecurityEventType)) {
-        const pattern = `${this.REDIS_PREFIX}events:${eventType}:*`
-        const keys = await redisService.keys(pattern)
-        
-        let totalEvents = 0
-        for (const key of keys) {
-          const count = await redisService.llen(key)
-          totalEvents += count
-        }
-        
-        stats[eventType] = totalEvents
+      const blockKey = `blocked_ip:${ip}`
+      const blockData = {
+        reason,
+        blockedAt: new Date().toISOString(),
+        duration: duration || this.BLOCKED_IP_TTL
       }
 
-      return stats
+      await redisService.setex(blockKey, duration || this.BLOCKED_IP_TTL, JSON.stringify(blockData))
 
+      const event: SecurityEvent = {
+        type: SecurityEventType.IP_BLOCKED,
+        severity: 'HIGH',
+        ip,
+        payload: { reason, duration },
+        timestamp: new Date().toISOString()
+      }
+
+      await this.logSecurityEvent(event)
+
+      logger.warn('IP address blocked', { ip, reason, duration })
     } catch (error) {
-      logger.error('Failed to get security statistics:', { error })
-      return {}
+      logger.error('Failed to block IP address', { ip, reason, error })
     }
   }
 
   /**
-   * Helper methods
+   * Unblock an IP address
+   */
+  async unblockIP(ip: string): Promise<void> {
+    try {
+      const blockKey = `blocked_ip:${ip}`
+      await redisService.del(blockKey)
+      logger.info('IP address unblocked', { ip })
+    } catch (error) {
+      logger.error('Failed to unblock IP address', { ip, error })
+    }
+  }
+
+  /**
+   * Get security events for monitoring dashboard
+   */
+  async getSecurityEvents(
+    type?: SecurityEventType,
+    limit: number = 100,
+    timeRange: number = 24 * 60 * 60 // 24 hours
+  ): Promise<SecurityEvent[]> {
+    try {
+      const pattern = type ? `security_event:${type}:*` : 'security_event:*'
+      const keys = await redisService.keys(pattern)
+      
+      const events: SecurityEvent[] = []
+      const cutoffTime = Date.now() - (timeRange * 1000)
+
+      for (const key of keys.slice(0, limit)) {
+        const eventData = await redisService.get(key)
+        if (eventData) {
+          const event = JSON.parse(eventData) as SecurityEvent
+          const eventTime = new Date(event.timestamp).getTime()
+          
+          if (eventTime >= cutoffTime) {
+            events.push(event)
+          }
+        }
+      }
+
+      return events.sort((a, b) => 
+        new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+      )
+    } catch (error) {
+      logger.error('Failed to get security events', { error })
+      return []
+    }
+  }
+
+  /**
+   * Analyze security event for patterns and automatic responses
+   */
+  private async analyzeSecurityEvent(event: SecurityEvent): Promise<void> {
+    try {
+      // Check for brute force attacks
+      if (event.type === SecurityEventType.FAILED_LOGIN) {
+        await this.checkBruteForcePattern(event.ip)
+      }
+
+      // Check for suspicious activity patterns
+      if (event.severity === 'HIGH' || event.severity === 'CRITICAL') {
+        await this.checkSuspiciousActivityPattern(event.ip)
+      }
+
+      // Auto-block IPs with critical security events
+      if (event.type === SecurityEventType.SQL_INJECTION_ATTEMPT) {
+        await this.blockIP(event.ip, 'Automatic block: SQL injection attempt', this.BLOCKED_IP_TTL)
+      }
+
+    } catch (error) {
+      logger.error('Failed to analyze security event', { error, event })
+    }
+  }
+
+  /**
+   * Check for brute force attack patterns
+   */
+  private async checkBruteForcePattern(ip: string): Promise<void> {
+    try {
+      const pattern = `security_event:${SecurityEventType.FAILED_LOGIN}:*`
+      const keys = await redisService.keys(pattern)
+      
+      let ipEventCount = 0
+      const cutoffTime = Date.now() - (this.MONITORING_WINDOW * 1000)
+
+      for (const key of keys) {
+        const eventData = await redisService.get(key)
+        if (eventData) {
+          const event = JSON.parse(eventData) as SecurityEvent
+          const eventTime = new Date(event.timestamp).getTime()
+          
+          if (event.ip === ip && eventTime >= cutoffTime) {
+            ipEventCount++
+          }
+        }
+      }
+
+      if (ipEventCount >= this.BRUTE_FORCE_THRESHOLD) {
+        await this.blockIP(ip, `Automatic block: Brute force attack (${ipEventCount} failed attempts)`)
+        
+        const bruteForceEvent: SecurityEvent = {
+          type: SecurityEventType.BRUTE_FORCE_ATTEMPT,
+          severity: 'CRITICAL',
+          ip,
+          payload: { attemptCount: ipEventCount },
+          timestamp: new Date().toISOString()
+        }
+        
+        await this.logSecurityEvent(bruteForceEvent)
+      }
+    } catch (error) {
+      logger.error('Failed to check brute force pattern', { ip, error })
+    }
+  }
+
+  /**
+   * Check for suspicious activity patterns
+   */
+  private async checkSuspiciousActivityPattern(ip: string): Promise<void> {
+    try {
+      const pattern = 'security_event:*'
+      const keys = await redisService.keys(pattern)
+      
+      let suspiciousEventCount = 0
+      const cutoffTime = Date.now() - (this.MONITORING_WINDOW * 1000)
+
+      for (const key of keys) {
+        const eventData = await redisService.get(key)
+        if (eventData) {
+          const event = JSON.parse(eventData) as SecurityEvent
+          const eventTime = new Date(event.timestamp).getTime()
+          
+          if (event.ip === ip && eventTime >= cutoffTime && 
+              (event.severity === 'HIGH' || event.severity === 'CRITICAL')) {
+            suspiciousEventCount++
+          }
+        }
+      }
+
+      if (suspiciousEventCount >= this.SUSPICIOUS_ACTIVITY_THRESHOLD) {
+        await this.blockIP(ip, `Automatic block: Suspicious activity pattern (${suspiciousEventCount} events)`)
+      }
+    } catch (error) {
+      logger.error('Failed to check suspicious activity pattern', { ip, error })
+    }
+  }
+
+  /**
+   * Get client IP from request
    */
   private getClientIP(req: Request): string {
     const ip = (
@@ -371,21 +359,76 @@ export class SecurityMonitor {
     return ipString.split(',')[0]?.trim() || 'unknown'
   }
 
-  private sanitizeRequestBody(body: any): any {
-    if (!body || typeof body !== 'object') return body
+  /**
+   * Sanitize payload for logging (remove sensitive data)
+   */
+  private sanitizePayload(payload: any): any {
+    if (!payload || typeof payload !== 'object') return payload
 
-    const sanitized = { ...body }
-    const sensitiveFields = ['password', 'token', 'secret', 'key', 'cardNumber', 'cvv']
-    
+    const sensitiveFields = [
+      'password', 'token', 'secret', 'key', 'privateKey',
+      'cardNumber', 'cvv', 'ssn', 'socialSecurityNumber',
+      'bankAccount', 'routingNumber', 'walletAddress'
+    ]
+
+    const sanitized = { ...payload }
+
     for (const field of sensitiveFields) {
       if (sanitized[field]) {
         sanitized[field] = '[REDACTED]'
       }
     }
-    
+
     return sanitized
+  }
+
+  /**
+   * Get security statistics for dashboard
+   */
+  async getSecurityStats(timeRange: number = 24 * 60 * 60): Promise<any> {
+    try {
+      const events = await this.getSecurityEvents(undefined, 1000, timeRange)
+      
+      const stats = {
+        totalEvents: events.length,
+        eventsByType: {} as Record<string, number>,
+        eventsBySeverity: {} as Record<string, number>,
+        topIPs: {} as Record<string, number>,
+        blockedIPs: 0,
+        timeRange: timeRange
+      }
+
+      // Count blocked IPs
+      const blockedIPKeys = await redisService.keys('blocked_ip:*')
+      stats.blockedIPs = blockedIPKeys.length
+
+      // Analyze events
+      for (const event of events) {
+        // Count by type
+        stats.eventsByType[event.type] = (stats.eventsByType[event.type] || 0) + 1
+        
+        // Count by severity
+        stats.eventsBySeverity[event.severity] = (stats.eventsBySeverity[event.severity] || 0) + 1
+        
+        // Count by IP
+        if (event.ip && event.ip !== 'unknown') {
+          stats.topIPs[event.ip] = (stats.topIPs[event.ip] || 0) + 1
+        }
+      }
+
+      return stats
+    } catch (error) {
+      logger.error('Failed to get security stats', { error })
+      return {
+        totalEvents: 0,
+        eventsByType: {},
+        eventsBySeverity: {},
+        topIPs: {},
+        blockedIPs: 0,
+        timeRange
+      }
+    }
   }
 }
 
-// Export singleton instance
-export const securityMonitor = SecurityMonitor.getInstance()
+export const securityMonitor = new SecurityMonitor()

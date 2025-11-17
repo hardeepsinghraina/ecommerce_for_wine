@@ -12,6 +12,21 @@ export interface Wine {
   alcoholContent: number
   bottleSize: string
   sku: string
+  
+  // Pricing
+  price?: number
+  currentPrice?: number
+  originalPrice?: number
+  discountPercent?: number
+  currency?: string
+  
+  // Inventory
+  stock?: number
+  
+  // Image
+  imageUrl?: string
+  
+  // Status
   isActive: boolean
   isFeatured: boolean
   isNftAvailable: boolean

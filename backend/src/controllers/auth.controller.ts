@@ -279,6 +279,37 @@ export class AuthController {
       return ResponseHelper.internalServerError(res, 'Failed to check authentication status')
     }
   }
+
+  /**
+   * Update user profile
+   */
+  async updateProfile(req: Request, res: Response): Promise<Response> {
+    try {
+      const userId = req.user?.id
+      if (!userId) {
+        return ResponseHelper.unauthorized(res, 'Not authenticated')
+      }
+
+      const updateData = req.body
+      const updatedUser = await authService.updateProfile(userId, updateData)
+
+      return ResponseHelper.success(res, {
+        message: 'Profile updated successfully',
+        user: updatedUser,
+      })
+    } catch (error) {
+      logger.error('Profile update failed', { 
+        userId: req.user?.id,
+        error: error instanceof Error ? error.message : 'Unknown error' 
+      })
+      
+      if (error instanceof Error && error.message === 'User not found') {
+        return ResponseHelper.notFound(res, error.message)
+      }
+      
+      return ResponseHelper.internalServerError(res, 'Failed to update profile')
+    }
+  }
 }
 
 export const authController = new AuthController()

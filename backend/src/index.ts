@@ -11,6 +11,7 @@ import { logger } from '@/utils/logger'
 import { ResponseHelper } from '@/utils/response'
 import { databaseService } from '@/services/database.service'
 import { redisService } from '@/services/redis.service'
+import { paymentSchedulerService } from '@/services/payment-scheduler.service'
 
 import { performanceMiddleware, memoryMonitoringMiddleware } from '@/middleware/cache'
 import { monitoringMiddleware } from '@/services/monitoring.service'
@@ -31,15 +32,20 @@ app.use(generalLimiter)
 app.use(express.json({ limit: '10mb' }))
 app.use(express.urlencoded({ extended: true, limit: '10mb' }))
 
-// Input sanitization (optional in development)
-if (process.env.NODE_ENV === 'production') {
-  app.use(sanitizeInput)
-} else {
-  logger.info('Skipping input sanitization in development mode')
-}
+// Input sanitization and security monitoring
+app.use(sanitizeInput)
 
 // Session management with Redis (temporarily disabled)
 // app.use(sessionConfig)
+
+// Simple session ID middleware for guest users
+app.use((req, res, next) => {
+  if (!req.sessionId && !req.user) {
+    // Generate a simple session ID for guest users
+    req.sessionId = req.headers['x-session-id'] as string || `guest_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
+  }
+  next()
+})
 
 // Performance monitoring middleware
 app.use(performanceMiddleware)
@@ -57,8 +63,8 @@ app.use(requestLogger)
 // Audit logging for financial transactions
 app.use(auditLogger)
 
-// Health check endpoint
-app.get('/health', async (req, res) => {
+// Health check endpoints
+const healthCheckHandler = async (req: express.Request, res: express.Response) => {
   const dbHealthy = await databaseService.healthCheck()
   const redisHealthy = await redisService.healthCheck()
   
@@ -74,7 +80,11 @@ app.get('/health', async (req, res) => {
       redis: redisHealthy ? 'healthy' : 'unhealthy',
     },
   })
-})
+}
+
+// Health check endpoints - both /health and /api/health
+app.get('/health', healthCheckHandler)
+app.get('/api/health', healthCheckHandler)
 
 // API base endpoint
 app.get('/api', (req, res) => {
@@ -89,6 +99,7 @@ app.get('/api', (req, res) => {
 import authRoutes from '@/routes/auth.routes'
 import adminAuthRoutes from '@/routes/admin-auth.routes'
 import adminProductRoutes from '@/routes/admin-product.routes'
+// import adminProductAdvancedRoutes from '@/routes/admin-product-advanced.routes'
 import adminOrderRoutes from '@/routes/admin-order.routes'
 import adminCustomerRoutes from '@/routes/admin-customer.routes'
 import { productRoutes } from '@/routes/product.routes'
@@ -102,12 +113,19 @@ import privateSalesRoutes from '@/routes/private-sales.routes'
 import affiliateRoutes from '@/routes/affiliate.routes'
 import gdprRoutes from '@/routes/gdpr.routes'
 import monitoringRoutes from '@/routes/monitoring.routes'
+import { contactRoutes } from '@/routes/contact.routes'
+import checkoutAnalyticsRoutes from '@/routes/checkout-analytics.routes'
+import promotionalPricingRoutes from '@/routes/promotional-pricing.routes'
+import inventoryRoutes from '@/routes/inventory.routes'
+// import adminPanelRoutes from '@/routes/admin-panel.routes'
 
 app.use('/api/auth', authRoutes)
 app.use('/api/admin/auth', adminAuthRoutes)
 app.use('/api/admin/products', adminProductRoutes)
+// app.use('/api/admin/products-advanced', adminProductAdvancedRoutes)
 app.use('/api/admin/orders', adminOrderRoutes)
 app.use('/api/admin/customers', adminCustomerRoutes)
+// app.use('/api/admin', adminPanelRoutes)
 app.use('/api/products', productRoutes)
 app.use('/api/cart', cartRoutes)
 app.use('/api/orders', orderRoutes)
@@ -119,6 +137,10 @@ app.use('/api/private-sales', privateSalesRoutes)
 app.use('/api/affiliate', affiliateRoutes)
 app.use('/api/gdpr', gdprRoutes)
 app.use('/api/monitoring', monitoringRoutes)
+app.use('/api/contact', contactRoutes)
+app.use('/api/checkout-analytics', checkoutAnalyticsRoutes)
+app.use('/api/promotional-pricing', promotionalPricingRoutes)
+app.use('/api/inventory', inventoryRoutes)
 
 // 404 handler for unmatched routes
 app.use(notFoundHandler)
@@ -129,6 +151,7 @@ app.use(errorHandler)
 // Graceful shutdown handling
 process.on('SIGTERM', async () => {
   logger.info('SIGTERM received, shutting down gracefully')
+  paymentSchedulerService.stop()
   await databaseService.disconnect()
   await redisService.disconnect()
   process.exit(0)
@@ -136,6 +159,7 @@ process.on('SIGTERM', async () => {
 
 process.on('SIGINT', async () => {
   logger.info('SIGINT received, shutting down gracefully')
+  paymentSchedulerService.stop()
   await databaseService.disconnect()
   await redisService.disconnect()
   process.exit(0)
@@ -161,6 +185,9 @@ async function startServer() {
     
     // Connect to Redis
     await redisService.connect()
+    
+    // Start payment scheduler
+    paymentSchedulerService.start()
     
     // Start server
     app.listen(serverConfig.port, () => {

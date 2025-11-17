@@ -6,7 +6,28 @@ import { gdprValidation } from '@/validation/gdpr.validation'
 
 const router = Router()
 
-// All GDPR routes require authentication
+/**
+ * @route GET /api/gdpr/privacy-policy
+ * @desc Get current privacy policy
+ * @access Public
+ */
+router.get('/privacy-policy', gdprController.getPrivacyPolicy)
+
+/**
+ * @route GET /api/gdpr/terms-of-service
+ * @desc Get current terms of service
+ * @access Public
+ */
+router.get('/terms-of-service', gdprController.getTermsOfService)
+
+/**
+ * @route GET /api/gdpr/cookie-policy
+ * @desc Get current cookie policy
+ * @access Public
+ */
+router.get('/cookie-policy', gdprController.getCookiePolicy)
+
+// Protected routes require authentication
 router.use(authenticateToken)
 
 /**
@@ -44,26 +65,5 @@ router.post(
   validateRequest(gdprValidation.consentUpdate),
   gdprController.updateConsent as any
 )
-
-/**
- * @route GET /api/gdpr/privacy-policy
- * @desc Get current privacy policy
- * @access Public
- */
-router.get('/privacy-policy', gdprController.getPrivacyPolicy)
-
-/**
- * @route GET /api/gdpr/terms-of-service
- * @desc Get current terms of service
- * @access Public
- */
-router.get('/terms-of-service', gdprController.getTermsOfService)
-
-/**
- * @route GET /api/gdpr/cookie-policy
- * @desc Get current cookie policy
- * @access Public
- */
-router.get('/cookie-policy', gdprController.getCookiePolicy)
 
 export default router

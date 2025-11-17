@@ -17,11 +17,11 @@ export class OrderController {
 
       const { items, shippingAddressId, billingAddressId, notes } = req.body;
 
-      const order = await orderService.createOrder(userId, {
+      const order = await orderService.createOrder({
+        userId,
         items,
-        shippingAddressId,
-        billingAddressId,
-        notes
+        shippingCost: 10,
+        taxAmount: 0
       });
 
       ResponseHelper.created(res, order);
@@ -50,7 +50,7 @@ export class OrderController {
       }
 
       // Admin can view any order, users can only view their own
-      const order = await orderService.getOrderById(orderId, isAdmin ? undefined : userId);
+      const order = await orderService.getOrderById(orderId);
 
       ResponseHelper.success(res, order);
     } catch (error: any) {
@@ -77,7 +77,10 @@ export class OrderController {
       const page = parseInt(req.query.page as string) || 1;
       const limit = parseInt(req.query.limit as string) || 10;
 
-      const result = await orderService.getUserOrders(userId, page, limit);
+      const result = await orderService.getOrdersByUserId(userId, {
+        limit,
+        offset: (page - 1) * limit
+      });
 
       ResponseHelper.success(res, result);
     } catch (error) {
@@ -126,14 +129,23 @@ export class OrderController {
       const { orderId } = req.params;
       const userId = req.user?.id;
       const isAdmin = req.user?.role === 'ADMIN' || req.user?.role === 'SUPER_ADMIN';
+      const { reason } = req.body;
 
       if (!orderId) {
         ResponseHelper.badRequest(res, 'Order ID is required');
         return;
       }
 
-      // Admin can cancel any order, users can only cancel their own
-      const order = await orderService.cancelOrder(orderId, isAdmin ? undefined : userId);
+      // Verify order ownership for non-admin users
+      if (!isAdmin) {
+        const order = await orderService.getOrderById(orderId);
+        if (!order || order.userId !== userId) {
+          ResponseHelper.forbidden(res, 'Access denied');
+          return;
+        }
+      }
+
+      const order = await orderService.cancelOrder(orderId, reason);
 
       ResponseHelper.success(res, order);
     } catch (error: any) {
@@ -142,6 +154,188 @@ export class OrderController {
         ResponseHelper.error(res, error.message, error.statusCode);
       } else {
         ResponseHelper.internalServerError(res, 'Failed to cancel order');
+      }
+    }
+  }
+
+  /**
+   * Modify order
+   */
+  async modifyOrder(req: Request, res: Response): Promise<void> {
+    try {
+      const { orderId } = req.params;
+      const userId = req.user?.id;
+      const isAdmin = req.user?.role === 'ADMIN' || req.user?.role === 'SUPER_ADMIN';
+      const modifications = req.body;
+
+      if (!orderId) {
+        ResponseHelper.badRequest(res, 'Order ID is required');
+        return;
+      }
+
+      // Verify order ownership for non-admin users
+      if (!isAdmin) {
+        const order = await orderService.getOrderById(orderId);
+        if (!order || order.userId !== userId) {
+          ResponseHelper.forbidden(res, 'Access denied');
+          return;
+        }
+      }
+
+      const order = await orderService.modifyOrder(orderId, modifications);
+
+      ResponseHelper.success(res, order);
+    } catch (error: any) {
+      console.error('Modify order error:', error);
+      if (error.statusCode) {
+        ResponseHelper.error(res, error.message, error.statusCode);
+      } else {
+        ResponseHelper.internalServerError(res, 'Failed to modify order');
+      }
+    }
+  }
+
+  /**
+   * Get order receipt
+   */
+  async getOrderReceipt(req: Request, res: Response): Promise<void> {
+    try {
+      const { orderId } = req.params;
+      const userId = req.user?.id;
+      const isAdmin = req.user?.role === 'ADMIN' || req.user?.role === 'SUPER_ADMIN';
+
+      if (!orderId) {
+        ResponseHelper.badRequest(res, 'Order ID is required');
+        return;
+      }
+
+      // Verify order ownership for non-admin users
+      if (!isAdmin) {
+        const order = await orderService.getOrderById(orderId);
+        if (!order || order.userId !== userId) {
+          ResponseHelper.forbidden(res, 'Access denied');
+          return;
+        }
+      }
+
+      const receipt = await orderService.getOrderReceipt(orderId);
+
+      ResponseHelper.success(res, receipt);
+    } catch (error: any) {
+      console.error('Get order receipt error:', error);
+      if (error.statusCode) {
+        ResponseHelper.error(res, error.message, error.statusCode);
+      } else {
+        ResponseHelper.internalServerError(res, 'Failed to get order receipt');
+      }
+    }
+  }
+
+  /**
+   * Get recommended products for order
+   */
+  async getOrderRecommendations(req: Request, res: Response): Promise<void> {
+    try {
+      const { orderId } = req.params;
+      const userId = req.user?.id;
+      const isAdmin = req.user?.role === 'ADMIN' || req.user?.role === 'SUPER_ADMIN';
+      const limit = parseInt(req.query.limit as string) || 4;
+
+      if (!orderId) {
+        ResponseHelper.badRequest(res, 'Order ID is required');
+        return;
+      }
+
+      // Verify order ownership for non-admin users
+      if (!isAdmin) {
+        const order = await orderService.getOrderById(orderId);
+        if (!order || order.userId !== userId) {
+          ResponseHelper.forbidden(res, 'Access denied');
+          return;
+        }
+      }
+
+      const recommendations = await orderService.getRecommendedProducts(orderId, limit);
+
+      ResponseHelper.success(res, recommendations);
+    } catch (error: any) {
+      console.error('Get order recommendations error:', error);
+      if (error.statusCode) {
+        ResponseHelper.error(res, error.message, error.statusCode);
+      } else {
+        ResponseHelper.internalServerError(res, 'Failed to get recommendations');
+      }
+    }
+  }
+
+  /**
+   * Email order receipt
+   */
+  async emailOrderReceipt(req: Request, res: Response): Promise<void> {
+    try {
+      const { orderId } = req.params;
+      const userId = req.user?.id;
+      const isAdmin = req.user?.role === 'ADMIN' || req.user?.role === 'SUPER_ADMIN';
+
+      if (!orderId) {
+        ResponseHelper.badRequest(res, 'Order ID is required');
+        return;
+      }
+
+      // Verify order ownership for non-admin users
+      if (!isAdmin) {
+        const order = await orderService.getOrderById(orderId);
+        if (!order || order.userId !== userId) {
+          ResponseHelper.forbidden(res, 'Access denied');
+          return;
+        }
+      }
+
+      await orderService.emailOrderReceipt(orderId);
+
+      ResponseHelper.success(res, { message: 'Receipt sent successfully' });
+    } catch (error: any) {
+      console.error('Email order receipt error:', error);
+      if (error.statusCode) {
+        ResponseHelper.error(res, error.message, error.statusCode);
+      } else {
+        ResponseHelper.internalServerError(res, 'Failed to email receipt');
+      }
+    }
+  }
+
+  /**
+   * Get order tracking information
+   */
+  async getOrderTracking(req: Request, res: Response): Promise<void> {
+    try {
+      const { orderId } = req.params;
+      const userId = req.user?.id;
+      const isAdmin = req.user?.role === 'ADMIN' || req.user?.role === 'SUPER_ADMIN';
+
+      if (!orderId) {
+        ResponseHelper.badRequest(res, 'Order ID is required');
+        return;
+      }
+
+      // Verify order ownership for non-admin users
+      if (!isAdmin) {
+        const order = await orderService.getOrderById(orderId);
+        if (!order || order.userId !== userId) {
+          ResponseHelper.forbidden(res, 'Access denied');
+          return;
+        }
+      }
+
+      const trackingInfo = await orderService.getOrderTracking(orderId);
+
+      ResponseHelper.success(res, trackingInfo);
+    } catch (error: any) {
+      console.error('Get order tracking error:', error);
+      if (error.statusCode) {
+        ResponseHelper.error(res, error.message, error.statusCode);
+      } else {
+        ResponseHelper.internalServerError(res, 'Failed to get tracking information');
       }
     }
   }

@@ -1,6 +1,6 @@
 import Joi from 'joi';
 
-const supportedCryptoCurrencies = ['BTC', 'ETH', 'SOL', 'DOGE', 'LTC', 'USDC', 'USDT'];
+const supportedCryptoCurrencies = ['BTC', 'ETH', 'USDT_TRC20'];
 const supportedFiatCurrencies = ['EUR', 'USD'];
 
 export const paymentValidation = {
@@ -46,52 +46,7 @@ export const paymentValidation = {
     })
   },
 
-  initiateStripePayment: {
-    body: Joi.object({
-      orderId: Joi.string().uuid().required().messages({
-        'string.guid': 'Order ID must be a valid UUID',
-        'any.required': 'Order ID is required'
-      }),
-      amount: Joi.number().positive().required().messages({
-        'number.base': 'Amount must be a number',
-        'number.positive': 'Amount must be positive',
-        'any.required': 'Amount is required'
-      }),
-      currency: Joi.string().valid(...supportedFiatCurrencies).required().messages({
-        'any.only': `Currency must be one of: ${supportedFiatCurrencies.join(', ')}`,
-        'any.required': 'Currency is required'
-      }),
-      customerEmail: Joi.string().email().required().messages({
-        'string.email': 'Customer email must be a valid email address',
-        'any.required': 'Customer email is required'
-      }),
-      paymentMethodId: Joi.string().required().messages({
-        'any.required': 'Payment method ID is required'
-      })
-    })
-  },
 
-  createStripePaymentIntent: {
-    body: Joi.object({
-      orderId: Joi.string().uuid().required().messages({
-        'string.guid': 'Order ID must be a valid UUID',
-        'any.required': 'Order ID is required'
-      }),
-      amount: Joi.number().positive().required().messages({
-        'number.base': 'Amount must be a number',
-        'number.positive': 'Amount must be positive',
-        'any.required': 'Amount is required'
-      }),
-      currency: Joi.string().valid(...supportedFiatCurrencies).required().messages({
-        'any.only': `Currency must be one of: ${supportedFiatCurrencies.join(', ')}`,
-        'any.required': 'Currency is required'
-      }),
-      customerEmail: Joi.string().email().required().messages({
-        'string.email': 'Customer email must be a valid email address',
-        'any.required': 'Customer email is required'
-      })
-    })
-  },
 
   updatePaymentStatus: {
     body: Joi.object({
@@ -101,6 +56,15 @@ export const paymentValidation = {
       }),
       transactionHash: Joi.string().optional().messages({
         'string.base': 'Transaction hash must be a string'
+      })
+    })
+  },
+
+  getWalletAddress: {
+    params: Joi.object({
+      currency: Joi.string().valid(...supportedCryptoCurrencies).required().messages({
+        'any.only': `Currency must be one of: ${supportedCryptoCurrencies.join(', ')}`,
+        'any.required': 'Currency is required'
       })
     })
   }

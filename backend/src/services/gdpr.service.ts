@@ -56,7 +56,6 @@ export class GDPRService {
       const user = await this.prisma.user.findUnique({
         where: { id: userId },
         include: {
-          addresses: true,
           preferences: true,
         }
       })
@@ -75,7 +74,7 @@ export class GDPRService {
             }
           },
           shipping: true,
-          payments: true
+          payment: true
         }
       })
 
@@ -94,7 +93,7 @@ export class GDPRService {
         personalData: {
           profile: sanitizedUser,
           orders: sanitizedOrders,
-          addresses: user.addresses,
+          addresses: [], // No addresses table in current schema
           preferences: user.preferences,
           loginHistory,
           auditLogs

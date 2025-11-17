@@ -87,11 +87,31 @@ export const optionalAuth = async (req: Request, res: Response, next: NextFuncti
         role: payload.role,
       }
       req.sessionId = payload.sessionId
+    } else {
+      // Generate session ID for guest users
+      if (req.session) {
+        if (!req.session.id) {
+          req.session.regenerate((err) => {
+            if (err) {
+              logger.error('Session regeneration failed', { error: err.message })
+            }
+          })
+        }
+        req.sessionId = req.session.id
+      } else {
+        // Fallback: generate a temporary session ID
+        req.sessionId = `guest_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`
+      }
     }
 
     next()
   } catch (error) {
-    // Continue without authentication
+    // Continue without authentication but still generate session ID
+    if (req.session) {
+      req.sessionId = req.session.id
+    } else {
+      req.sessionId = `guest_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`
+    }
     next()
   }
 }

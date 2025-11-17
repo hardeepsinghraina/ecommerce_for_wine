@@ -62,4 +62,10 @@ router.post('/checkout',
 // Merge guest cart with user cart (requires authentication)
 router.post('/merge', authenticateToken, cartController.mergeGuestCart);
 
+// Recover abandoned cart
+router.get('/recover', cartController.recoverCart);
+
+// Get abandonment statistics (admin only)
+router.get('/abandonment-stats', authenticateToken, cartController.getAbandonmentStats);
+
 export default router;

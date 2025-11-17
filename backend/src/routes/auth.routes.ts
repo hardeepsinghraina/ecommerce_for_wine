@@ -77,6 +77,13 @@ router.post('/change-password', authenticateToken, changePasswordValidation, aut
 router.get('/profile', authenticateToken, authController.getProfile)
 
 /**
+ * @route   PUT /api/auth/profile
+ * @desc    Update user profile
+ * @access  Private
+ */
+router.put('/profile', authenticateToken, authController.updateProfile)
+
+/**
  * @route   GET /api/auth/check
  * @desc    Check authentication status
  * @access  Private

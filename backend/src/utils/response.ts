@@ -17,6 +17,53 @@ export interface ApiResponse<T = any> {
   }
 }
 
+// Helper functions for backward compatibility
+export const successResponse = <T>(data: T, message?: string, meta?: any) => ({
+  success: true,
+  data,
+  message,
+  ...(meta && { meta }),
+})
+
+export const errorResponse = (message: string, code?: string, details?: any) => ({
+  success: false,
+  error: {
+    code: code || 'ERROR',
+    message,
+    ...(details && { details }),
+    timestamp: new Date().toISOString(),
+  },
+})
+
+export class ApiResponse {
+  static success<T>(data?: T, message?: string): ApiResponse<T> {
+    const response: any = {
+      success: true
+    };
+    
+    if (data !== undefined) {
+      response.data = data;
+    }
+    
+    if (message) {
+      response.message = message;
+    }
+    
+    return response;
+  }
+
+  static error(message: string, code?: number): ApiResponse {
+    return {
+      success: false,
+      error: {
+        code: code?.toString() || 'ERROR',
+        message,
+        timestamp: new Date().toISOString()
+      }
+    };
+  }
+}
+
 export class ResponseHelper {
   static success<T>(res: Response, data: T, statusCode: number = 200, meta?: any): Response {
     const response: ApiResponse<T> = {

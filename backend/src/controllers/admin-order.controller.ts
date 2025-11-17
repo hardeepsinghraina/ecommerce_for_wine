@@ -74,15 +74,13 @@ export class AdminOrderController {
                     id: true,
                     name: true,
                     producer: true,
-                    vintage: true,
-                    sku: true
+                    vintage: true
                   }
                 }
               }
             },
-            payments: true,
-            shipping: true,
-            shippingAddress: true
+            payment: true,
+            shipping: true
           }
         }),
         prisma.order.count({ where })
@@ -118,19 +116,11 @@ export class AdminOrderController {
           },
           items: {
             include: {
-              wine: {
-                include: {
-                  images: {
-                    where: { isPrimary: true },
-                    take: 1
-                  }
-                }
-              }
+              wine: true
             }
           },
-          payments: true,
-          shipping: true,
-          shippingAddress: true
+          payment: true,
+          shipping: true
         }
       })
 
@@ -225,7 +215,7 @@ export class AdminOrderController {
       const existingOrder = await prisma.order.findUnique({
         where: { id } as any,
         include: {
-          payments: true,
+          payment: true,
           shipping: true
         }
       })
@@ -242,8 +232,7 @@ export class AdminOrderController {
       const order = await prisma.order.update({
         where: { id } as any,
         data: {
-          status: 'CANCELLED',
-          notes: reason || 'Order cancelled by admin'
+          status: 'CANCELLED'
         }
       })
 
@@ -279,9 +268,7 @@ export class AdminOrderController {
       const existingOrder = await prisma.order.findUnique({
         where: { id } as any,
         include: {
-          payments: {
-            where: { status: 'COMPLETED' }
-          }
+          payment: true
         }
       })
 
@@ -289,25 +276,19 @@ export class AdminOrderController {
         return ResponseHelper.notFound(res, 'Order not found')
       }
 
-      if (existingOrder.payments.length === 0) {
-        return ResponseHelper.badRequest(res, 'No completed payments found for this order')
+      if (!existingOrder.payment) {
+        return ResponseHelper.badRequest(res, 'No payment found for this order')
       }
 
       // Create refund payment record
       const refundPayment = await prisma.payment.create({
         data: {
           orderId: id!,
-          method: existingOrder.payments[0]?.method || 'CREDIT_CARD',
+          method: existingOrder.payment?.method || 'CREDIT_CARD',
           status: 'COMPLETED',
           currency: existingOrder.currency,
           amount: -Math.abs(Number(amount)), // Negative amount for refund
-          transactionId: `refund_${Date.now()}`,
-          processorResponse: {
-            type: 'admin_refund',
-            reason,
-            adminId: req.admin?.id,
-            originalPaymentId: existingOrder.payments[0]?.id || 'unknown'
-          }
+          transactionHash: `refund_${Date.now()}`
         }
       })
 
@@ -315,8 +296,7 @@ export class AdminOrderController {
       await prisma.order.update({
         where: { id } as any,
         data: {
-          status: 'REFUNDED',
-          notes: `Refunded: ${reason || 'Admin refund'}`
+          status: 'REFUNDED'
         }
       })
 
@@ -415,8 +395,7 @@ export class AdminOrderController {
               id: true,
               name: true,
               producer: true,
-              vintage: true,
-              sku: true
+              vintage: true
             }
           })
           return {

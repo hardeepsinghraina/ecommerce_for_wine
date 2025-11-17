@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { cartService } from '../services/cart.service';
 import { orderService } from '../services/order.service';
+import { cartAbandonmentService } from '../services/cart-abandonment.service';
 import { ResponseHelper } from '../utils/response';
 
 export class CartController {
@@ -13,7 +14,8 @@ export class CartController {
       const sessionId = req.sessionId;
 
       const cart = await cartService.getOrCreateCart(userId, sessionId);
-      const summary = await cartService.getCartSummary(cart.id);
+      const cartId = userId ? `user_${userId}` : sessionId || 'anonymous';
+      const summary = await cartService.getCartSummary(cartId);
 
       ResponseHelper.success(res, {
         cart,
@@ -35,7 +37,11 @@ export class CartController {
       const { wineId, quantity } = req.body;
 
       const cart = await cartService.getOrCreateCart(userId, sessionId);
-      const cartItem = await cartService.addToCart(cart.id, { wineId, quantity });
+      const cartId = userId ? `user_${userId}` : sessionId || 'anonymous';
+      const cartItem = await cartService.addToCart(cartId, { wineId, quantity });
+
+      // Track cart activity for abandonment monitoring
+      await cartAbandonmentService.trackCartActivity(cartId, userId, sessionId, req.user?.email);
 
       ResponseHelper.success(res, cartItem);
     } catch (error: any) {
@@ -63,8 +69,8 @@ export class CartController {
         return;
       }
 
-      const cart = await cartService.getOrCreateCart(userId, sessionId);
-      const cartItem = await cartService.updateCartItem(cart.id, wineId, { quantity });
+      const cartId = userId ? `user_${userId}` : sessionId || 'anonymous';
+      const cartItem = await cartService.updateCartItem(cartId, wineId, { quantity });
 
       ResponseHelper.success(res, cartItem);
     } catch (error: any) {
@@ -91,8 +97,8 @@ export class CartController {
         return;
       }
 
-      const cart = await cartService.getOrCreateCart(userId, sessionId);
-      await cartService.removeFromCart(cart.id, wineId);
+      const cartId = userId ? `user_${userId}` : sessionId || 'anonymous';
+      await cartService.removeFromCart(cartId, wineId);
 
       ResponseHelper.success(res, null);
     } catch (error: any) {
@@ -113,8 +119,8 @@ export class CartController {
       const userId = req.user?.id;
       const sessionId = req.sessionId;
 
-      const cart = await cartService.getOrCreateCart(userId, sessionId);
-      await cartService.clearCart(cart.id);
+      const cartId = userId ? `user_${userId}` : sessionId || 'anonymous';
+      await cartService.clearCart(cartId);
 
       ResponseHelper.success(res, null);
     } catch (error) {
@@ -130,10 +136,10 @@ export class CartController {
     try {
       const userId = req.user?.id;
       const sessionId = req.sessionId;
-      const currency = req.query.currency as string || 'USD';
+      const currency = req.query.currency as string || 'EUR';
 
-      const cart = await cartService.getOrCreateCart(userId, sessionId);
-      const summary = await cartService.getCartSummary(cart.id, currency);
+      const cartId = userId ? `user_${userId}` : sessionId || 'anonymous';
+      const summary = await cartService.getCartSummary(cartId, currency);
 
       ResponseHelper.success(res, summary);
     } catch (error) {
@@ -153,13 +159,10 @@ export class CartController {
         return;
       }
 
-      const { shippingAddressId, billingAddressId, notes } = req.body;
-
-      const order = await orderService.createOrderFromCart(userId, {
-        shippingAddressId,
-        billingAddressId,
-        notes
-      });
+      // Get cart first
+      const cart = await cartService.getOrCreateCart(userId);
+      
+      const order = await orderService.createOrderFromCart(userId, cart.items);
 
       ResponseHelper.created(res, order);
     } catch (error: any) {
@@ -200,6 +203,51 @@ export class CartController {
     } catch (error) {
       console.error('Merge guest cart error:', error);
       ResponseHelper.internalServerError(res, 'Failed to merge guest cart');
+    }
+  }
+
+  /**
+   * Recover abandoned cart
+   */
+  async recoverCart(req: Request, res: Response): Promise<void> {
+    try {
+      const { token } = req.query;
+
+      if (!token || typeof token !== 'string') {
+        ResponseHelper.badRequest(res, 'Recovery token is required');
+        return;
+      }
+
+      const cart = await cartAbandonmentService.recoverCartFromToken(token);
+      
+      if (!cart) {
+        ResponseHelper.notFound(res, 'Invalid or expired recovery token');
+        return;
+      }
+
+      const summary = await cartService.getCartSummary(cart.id);
+
+      ResponseHelper.success(res, {
+        cart,
+        summary,
+        message: 'Cart recovered successfully'
+      });
+    } catch (error) {
+      console.error('Recover cart error:', error);
+      ResponseHelper.internalServerError(res, 'Failed to recover cart');
+    }
+  }
+
+  /**
+   * Get cart abandonment statistics (admin only)
+   */
+  async getAbandonmentStats(req: Request, res: Response): Promise<void> {
+    try {
+      const stats = await cartAbandonmentService.getAbandonmentStats();
+      ResponseHelper.success(res, stats);
+    } catch (error) {
+      console.error('Get abandonment stats error:', error);
+      ResponseHelper.internalServerError(res, 'Failed to get abandonment statistics');
     }
   }
 }

@@ -1,178 +1,54 @@
-import { PrismaClient } from '@prisma/client';
-import { Order, OrderItem, CreateOrderRequest, OrderSummary, OrderStatus } from '../types/order';
-import { CreateOrderFromCartRequest } from '../types/cart';
-import { PaymentDetails, PaymentStatus } from '../types/payment';
-import { AppError } from '../middleware/joi-validation';
-import { cartService } from './cart.service';
+import { PrismaClient } from '@prisma/client'
+import { logger } from '@/utils/logger'
+import { orderNotificationService } from './order-notification.service'
+import { orderTrackingService } from './order-tracking.service'
 
-const prisma = new PrismaClient();
+const prisma = new PrismaClient()
 
 export class OrderService {
   /**
-   * Transform Prisma order to our Order interface
+   * Create a new order
    */
-  private transformOrder(prismaOrder: any): Order {
-    return {
-      ...prismaOrder,
-      subtotal: parseFloat(prismaOrder.subtotal.toString()),
-      shippingCost: parseFloat(prismaOrder.shippingCost.toString()),
-      taxAmount: parseFloat(prismaOrder.taxAmount.toString()),
-      totalAmount: parseFloat(prismaOrder.totalAmount.toString()),
-      items: prismaOrder.items ? prismaOrder.items.map((item: any) => ({
-        ...item,
-        unitPrice: parseFloat(item.unitPrice.toString()),
-        totalPrice: parseFloat(item.totalPrice.toString())
-      })) : []
-    };
-  }
+  async createOrder(data: {
+    userId: string
+    items: Array<{
+      wineId: string
+      quantity: number
+      unitPrice: number
+    }>
+    shippingCost?: number
+    taxAmount?: number
+  }) {
+    try {
+      const orderNumber = this.generateOrderNumber()
+      const subtotal = data.items.reduce((sum, item) => sum + (item.unitPrice * item.quantity), 0)
+      const shippingCost = data.shippingCost || 0
+      const taxAmount = data.taxAmount || 0
+      const totalAmount = subtotal + shippingCost + taxAmount
 
-  /**
-   * Convert undefined to null for Prisma compatibility
-   */
-  private toNullable<T>(value: T | undefined): T | null {
-    return value === undefined ? null : value;
-  }
-  /**
-   * Generate unique order number
-   */
-  private generateOrderNumber(): string {
-    const timestamp = Date.now().toString();
-    const random = Math.random().toString(36).substring(2, 8).toUpperCase();
-    return `WO-${timestamp.slice(-6)}-${random}`;
-  }
-
-  /**
-   * Calculate tax amount (simplified - in real app would use tax service)
-   */
-  private calculateTax(subtotal: number, shippingAddress: any): number {
-    // Simplified tax calculation - 10% for US, 20% for EU, 0% for others
-    const taxRates: { [key: string]: number } = {
-      'US': 0.10,
-      'GB': 0.20,
-      'DE': 0.19,
-      'FR': 0.20,
-      'IT': 0.22,
-      'ES': 0.21
-    };
-    
-    const rate = taxRates[shippingAddress.country] || 0;
-    return subtotal * rate;
-  }
-
-  /**
-   * Calculate shipping cost (simplified)
-   */
-  private calculateShipping(items: any[], shippingAddress: any): number {
-    const baseShipping = 15.00;
-    const itemCount = items.reduce((sum, item) => sum + item.quantity, 0);
-    const weightMultiplier = itemCount * 2.50; // $2.50 per bottle
-    
-    // International shipping surcharge
-    const internationalSurcharge = shippingAddress.country !== 'US' ? 25.00 : 0;
-    
-    return baseShipping + weightMultiplier + internationalSurcharge;
-  }
-
-  /**
-   * Create order from cart
-   */
-  async createOrderFromCart(
-    userId: string,
-    request: CreateOrderFromCartRequest
-  ): Promise<Order> {
-    const { shippingAddressId, billingAddressId, notes } = request;
-
-    // Get user's cart
-    const cart = await cartService.getOrCreateCart(userId);
-    
-    if (!cart.items || cart.items.length === 0) {
-      throw new AppError('Cart is empty', 400);
-    }
-
-    // Verify shipping address belongs to user
-    const shippingAddress = await prisma.address.findFirst({
-      where: { id: shippingAddressId, userId }
-    });
-
-    if (!shippingAddress) {
-      throw new AppError('Invalid shipping address', 400);
-    }
-
-    // Verify billing address if provided
-    if (billingAddressId) {
-      const billingAddress = await prisma.address.findFirst({
-        where: { id: billingAddressId, userId }
-      });
-
-      if (!billingAddress) {
-        throw new AppError('Invalid billing address', 400);
-      }
-    }
-
-    // Calculate order totals
-    let subtotal = 0;
-    const orderItems: Array<{
-      wineId: string;
-      quantity: number;
-      unitPrice: number;
-      totalPrice: number;
-      currency: string;
-    }> = [];
-
-    for (const cartItem of cart.items) {
-      const price = cartItem.wine?.prices.find(p => p.currency === 'USD');
-      if (!price) {
-        throw new AppError(`Price not found for wine ${cartItem.wineId}`, 400);
-      }
-
-      const unitPrice = parseFloat(price.price.toString());
-      const totalPrice = unitPrice * cartItem.quantity;
-      subtotal += totalPrice;
-
-      orderItems.push({
-        wineId: cartItem.wineId,
-        quantity: cartItem.quantity,
-        unitPrice,
-        totalPrice,
-        currency: 'USD'
-      });
-    }
-
-    const shippingCost = this.calculateShipping(cart.items, shippingAddress);
-    const taxAmount = this.calculateTax(subtotal, shippingAddress);
-    const totalAmount = subtotal + shippingCost + taxAmount;
-
-    // Create order in transaction
-    const order = await prisma.$transaction(async (tx) => {
-      // Create order
-      const newOrder = await tx.order.create({
+      const order = await prisma.order.create({
         data: {
-          userId,
-          orderNumber: this.generateOrderNumber(),
-          status: OrderStatus.PENDING,
+          userId: data.userId,
+          orderNumber,
+          status: 'PENDING',
           subtotal,
           shippingCost,
           taxAmount,
           totalAmount,
-          currency: 'USD',
-          shippingAddressId,
-          billingAddressId: this.toNullable(billingAddressId),
-          notes: this.toNullable(notes),
+          currency: 'EUR',
           items: {
-            create: orderItems
+            create: data.items.map(item => ({
+              wineId: item.wineId,
+              quantity: item.quantity,
+              unitPrice: item.unitPrice,
+              totalPrice: item.unitPrice * item.quantity
+            }))
           }
         },
         include: {
           items: {
             include: {
-              wine: {
-                include: {
-                  images: {
-                    where: { isPrimary: true },
-                    take: 1
-                  }
-                }
-              }
+              wine: true
             }
           },
           user: {
@@ -182,205 +58,42 @@ export class OrderService {
               firstName: true,
               lastName: true
             }
-          },
-          shippingAddress: true
-        }
-      });
-
-      // Reserve inventory
-      for (const item of orderItems) {
-        await tx.wineInventory.updateMany({
-          where: { wineId: item.wineId },
-          data: {
-            reservedQty: {
-              increment: item.quantity
-            }
           }
-        });
-      }
-
-      // Clear cart
-      await tx.cartItem.deleteMany({
-        where: { cartId: cart.id }
-      });
-
-      return newOrder;
-    });
-
-    return this.transformOrder(order);
-  }
-
-  /**
-   * Create order directly (without cart)
-   */
-  async createOrder(
-    userId: string,
-    request: CreateOrderRequest
-  ): Promise<Order> {
-    const { items, shippingAddressId, billingAddressId, notes } = request;
-
-    if (!items || items.length === 0) {
-      throw new AppError('Order items are required', 400);
-    }
-
-    // Verify shipping address
-    const shippingAddress = await prisma.address.findFirst({
-      where: { id: shippingAddressId, userId }
-    });
-
-    if (!shippingAddress) {
-      throw new AppError('Invalid shipping address', 400);
-    }
-
-    // Verify billing address if provided
-    if (billingAddressId) {
-      const billingAddress = await prisma.address.findFirst({
-        where: { id: billingAddressId, userId }
-      });
-
-      if (!billingAddress) {
-        throw new AppError('Invalid billing address', 400);
-      }
-    }
-
-    // Validate items and calculate totals
-    let subtotal = 0;
-    const orderItems: Array<{
-      wineId: string;
-      quantity: number;
-      unitPrice: number;
-      totalPrice: number;
-      currency: string;
-    }> = [];
-
-    for (const item of items) {
-      const wine = await prisma.wine.findFirst({
-        where: { id: item.wineId, isActive: true },
-        include: {
-          prices: {
-            where: { currency: 'USD', isActive: true }
-          },
-          inventory: true
         }
-      });
+      })
 
-      if (!wine) {
-        throw new AppError(`Wine not found: ${item.wineId}`, 404);
-      }
+      logger.info('Order created', {
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        userId: data.userId,
+        totalAmount
+      })
 
-      const price = wine.prices[0];
-      if (!price) {
-        throw new AppError(`Price not found for wine ${item.wineId}`, 400);
-      }
+      // Send order confirmation notification
+      await orderNotificationService.sendOrderConfirmation(order as any)
 
-      // Check inventory
-      const totalInventory = wine.inventory.reduce(
-        (sum, inv) => sum + inv.quantity - inv.reservedQty, 
-        0
-      );
-      if (totalInventory < item.quantity) {
-        throw new AppError(`Insufficient inventory for wine ${wine.name}`, 400);
-      }
-
-      const unitPrice = parseFloat(price.price.toString());
-      const totalPrice = unitPrice * item.quantity;
-      subtotal += totalPrice;
-
-      orderItems.push({
-        wineId: item.wineId,
-        quantity: item.quantity,
-        unitPrice,
-        totalPrice,
-        currency: 'USD'
-      });
+      return order
+    } catch (error) {
+      logger.error('Error creating order', {
+        error: error instanceof Error ? error.message : 'Unknown error',
+        userId: data.userId
+      })
+      throw error
     }
-
-    const shippingCost = this.calculateShipping(items, shippingAddress);
-    const taxAmount = this.calculateTax(subtotal, shippingAddress);
-    const totalAmount = subtotal + shippingCost + taxAmount;
-
-    // Create order in transaction
-    const order = await prisma.$transaction(async (tx) => {
-      const newOrder = await tx.order.create({
-        data: {
-          userId,
-          orderNumber: this.generateOrderNumber(),
-          status: OrderStatus.PENDING,
-          subtotal,
-          shippingCost,
-          taxAmount,
-          totalAmount,
-          currency: 'USD',
-          shippingAddressId,
-          billingAddressId: this.toNullable(billingAddressId),
-          notes: this.toNullable(notes),
-          items: {
-            create: orderItems
-          }
-        },
-        include: {
-          items: {
-            include: {
-              wine: {
-                include: {
-                  images: {
-                    where: { isPrimary: true },
-                    take: 1
-                  }
-                }
-              }
-            }
-          },
-          user: {
-            select: {
-              id: true,
-              email: true,
-              firstName: true,
-              lastName: true
-            }
-          },
-          shippingAddress: true
-        }
-      });
-
-      // Reserve inventory
-      for (const item of orderItems) {
-        await tx.wineInventory.updateMany({
-          where: { wineId: item.wineId },
-          data: {
-            reservedQty: {
-              increment: item.quantity
-            }
-          }
-        });
-      }
-
-      return newOrder;
-    });
-
-    return this.transformOrder(order);
   }
 
   /**
    * Get order by ID
    */
-  async getOrderById(orderId: string, userId?: string): Promise<Order> {
-    const whereClause: any = { id: orderId };
-    if (userId) {
-      whereClause.userId = userId;
-    }
-
-    const order = await prisma.order.findFirst({
-      where: whereClause,
+  async getOrderById(id: string) {
+    return await prisma.order.findUnique({
+      where: { id },
       include: {
         items: {
           include: {
             wine: {
               include: {
-                images: {
-                  where: { isPrimary: true },
-                  take: 1
-                }
+                images: true
               }
             }
           }
@@ -393,77 +106,70 @@ export class OrderService {
             lastName: true
           }
         },
+        payment: true,
+        shipping: true,
         shippingAddress: true,
-        payments: true,
-        shipping: true
-      }
-    });
-
-    if (!order) {
-      throw new AppError('Order not found', 404);
-    }
-
-    return this.transformOrder(order);
+        billingAddress: true
+      } as any
+    })
   }
 
   /**
-   * Get user orders with pagination
+   * Get orders by user ID
    */
-  async getUserOrders(
-    userId: string,
-    page: number = 1,
-    limit: number = 10
-  ): Promise<{ orders: OrderSummary[]; total: number; pages: number }> {
-    const skip = (page - 1) * limit;
+  async getOrdersByUserId(userId: string, filters?: {
+    status?: string
+    limit?: number
+    offset?: number
+  }) {
+    const where: any = { userId }
+    
+    if (filters?.status) {
+      where.status = filters.status
+    }
 
-    const [orders, total] = await Promise.all([
-      prisma.order.findMany({
-        where: { userId },
-        include: {
-          items: true
+    return await prisma.order.findMany({
+      where,
+      include: {
+        items: {
+          include: {
+            wine: true
+          }
         },
-        orderBy: { createdAt: 'desc' },
-        skip,
-        take: limit
-      }),
-      prisma.order.count({
-        where: { userId }
-      })
-    ]);
-
-    const orderSummaries: OrderSummary[] = orders.map(order => ({
-      id: order.id,
-      orderNumber: order.orderNumber,
-      status: order.status as OrderStatus,
-      totalAmount: parseFloat(order.totalAmount.toString()),
-      currency: order.currency,
-      createdAt: order.createdAt,
-      itemCount: order.items.reduce((sum, item) => sum + item.quantity, 0)
-    }));
-
-    return {
-      orders: orderSummaries,
-      total,
-      pages: Math.ceil(total / limit)
-    };
+        payment: true,
+        shipping: true
+      },
+      orderBy: { createdAt: 'desc' },
+      take: filters?.limit || 50,
+      skip: filters?.offset || 0
+    })
   }
 
   /**
    * Update order status
    */
-  async updateOrderStatus(orderId: string, status: OrderStatus): Promise<Order> {
-    const order = await prisma.order.update({
-      where: { id: orderId },
+  async updateOrderStatus(id: string, status: string) {
+    // Get current order to track previous status
+    const currentOrder = await prisma.order.findUnique({
+      where: { id },
+      select: { status: true }
+    })
+
+    if (!currentOrder) {
+      throw new Error('Order not found')
+    }
+
+    const previousStatus = currentOrder.status
+
+    const updatedOrder = await prisma.order.update({
+      where: { id },
       data: { status },
       include: {
         items: {
           include: {
             wine: {
               include: {
-                images: {
-                  where: { isPrimary: true },
-                  take: 1
-                }
+                images: true
               }
             }
           }
@@ -477,158 +183,373 @@ export class OrderService {
           }
         },
         shippingAddress: true,
-        payments: true,
+        billingAddress: true,
         shipping: true
-      }
-    });
+      } as any
+    })
 
-    return this.transformOrder(order);
+    // Send status update notification
+    if (previousStatus !== status) {
+      await orderNotificationService.sendOrderStatusUpdate(updatedOrder as any, previousStatus)
+    }
+
+    return updatedOrder
+  }
+
+  /**
+   * Get all orders (admin)
+   */
+  async getAllOrders(filters?: {
+    status?: string
+    search?: string
+    dateFrom?: Date
+    dateTo?: Date
+    limit?: number
+    offset?: number
+  }) {
+    const where: any = {}
+    
+    if (filters?.status) {
+      where.status = filters.status
+    }
+    
+    if (filters?.search) {
+      where.OR = [
+        { orderNumber: { contains: filters.search } },
+        { user: { email: { contains: filters.search } } },
+        { user: { firstName: { contains: filters.search } } },
+        { user: { lastName: { contains: filters.search } } }
+      ]
+    }
+    
+    if (filters?.dateFrom || filters?.dateTo) {
+      where.createdAt = {}
+      if (filters.dateFrom) where.createdAt.gte = filters.dateFrom
+      if (filters.dateTo) where.createdAt.lte = filters.dateTo
+    }
+
+    return await prisma.order.findMany({
+      where,
+      include: {
+        items: {
+          include: {
+            wine: true
+          }
+        },
+        user: {
+          select: {
+            id: true,
+            email: true,
+            firstName: true,
+            lastName: true
+          }
+        },
+        payment: true,
+        shipping: true
+      },
+      orderBy: { createdAt: 'desc' },
+      take: filters?.limit || 50,
+      skip: filters?.offset || 0
+    })
+  }
+
+  /**
+   * Get order statistics
+   */
+  async getOrderStats() {
+    const [totalOrders, pendingOrders, completedOrders, totalRevenue] = await Promise.all([
+      prisma.order.count(),
+      prisma.order.count({ where: { status: 'PENDING' } }),
+      prisma.order.count({ where: { status: { in: ['CONFIRMED', 'PROCESSING', 'SHIPPED', 'DELIVERED'] } } }),
+      prisma.order.aggregate({
+        _sum: {
+          totalAmount: true
+        },
+        where: {
+          status: { in: ['CONFIRMED', 'PROCESSING', 'SHIPPED', 'DELIVERED'] }
+        }
+      })
+    ])
+
+    return {
+      totalOrders,
+      pendingOrders,
+      completedOrders,
+      totalRevenue: totalRevenue._sum.totalAmount || 0
+    }
+  }
+
+  /**
+   * Create order from cart
+   */
+  async createOrderFromCart(userId: string, cartItems: any[]) {
+    try {
+      const items = cartItems.map(cartItem => ({
+        wineId: cartItem.wineId,
+        quantity: cartItem.quantity,
+        unitPrice: cartItem.wine.price
+      }))
+
+      const order = await this.createOrder({
+        userId,
+        items,
+        shippingCost: 10, // Default shipping cost
+        taxAmount: 0 // Simplified - no tax calculation
+      })
+
+      // Clear cart after order creation
+      await prisma.cartItem.deleteMany({
+        where: { userId }
+      })
+
+      return order
+    } catch (error) {
+      logger.error('Error creating order from cart', {
+        error: error instanceof Error ? error.message : 'Unknown error',
+        userId
+      })
+      throw error
+    }
   }
 
   /**
    * Cancel order
    */
-  async cancelOrder(orderId: string, userId?: string): Promise<Order> {
-    const whereClause: any = { id: orderId };
-    if (userId) {
-      whereClause.userId = userId;
-    }
-
-    const order = await prisma.order.findFirst({
-      where: whereClause,
-      include: { items: true }
-    });
+  async cancelOrder(id: string, reason?: string) {
+    const order = await prisma.order.findUnique({
+      where: { id },
+      select: { status: true }
+    })
 
     if (!order) {
-      throw new AppError('Order not found', 404);
+      throw new Error('Order not found')
     }
 
-    if (order.status !== OrderStatus.PENDING && order.status !== OrderStatus.CONFIRMED) {
-      throw new AppError('Order cannot be cancelled', 400);
+    // Only allow cancellation of pending or confirmed orders
+    if (!['PENDING', 'CONFIRMED'].includes(order.status)) {
+      throw new Error('Order cannot be cancelled at this stage')
     }
 
-    // Cancel order and release inventory in transaction
-    const cancelledOrder = await prisma.$transaction(async (tx) => {
-      // Release reserved inventory
-      for (const item of order.items) {
-        await tx.wineInventory.updateMany({
-          where: { wineId: item.wineId },
-          data: {
-            reservedQty: {
-              decrement: item.quantity
+    return await this.updateOrderStatus(id, 'CANCELLED')
+  }
+
+  /**
+   * Modify order (limited modifications allowed)
+   */
+  async modifyOrder(id: string, modifications: {
+    shippingAddressId?: string
+    billingAddressId?: string
+    notes?: string
+  }) {
+    const order = await prisma.order.findUnique({
+      where: { id },
+      select: { status: true }
+    })
+
+    if (!order) {
+      throw new Error('Order not found')
+    }
+
+    // Only allow modifications for pending orders
+    if (order.status !== 'PENDING') {
+      throw new Error('Order cannot be modified after confirmation')
+    }
+
+    return await prisma.order.update({
+      where: { id },
+      data: modifications as any,
+      include: {
+        items: {
+          include: {
+            wine: {
+              include: {
+                images: true
+              }
             }
           }
-        });
-      }
+        },
+        user: {
+          select: {
+            id: true,
+            email: true,
+            firstName: true,
+            lastName: true
+          }
+        },
+        shippingAddress: true,
+        billingAddress: true,
+        shipping: true
+      } as any
+    })
+  }
 
-      // Update order status
-      return await tx.order.update({
+  /**
+   * Get order receipt data
+   */
+  async getOrderReceipt(id: string) {
+    const order = await prisma.order.findUnique({
+      where: { id },
+      include: {
+        items: {
+          include: {
+            wine: {
+              include: {
+                images: true,
+                prices: true
+              }
+            }
+          }
+        },
+        user: {
+          select: {
+            id: true,
+            email: true,
+            firstName: true,
+            lastName: true
+          }
+        },
+        shippingAddress: true,
+        billingAddress: true,
+        payment: true,
+        shipping: true
+      } as any
+    })
+
+    if (!order) {
+      throw new Error('Order not found')
+    }
+
+    return {
+      ...order,
+      receiptNumber: `RCP-${order.orderNumber}`,
+      generatedAt: new Date(),
+      payments: order.payment ? [order.payment] : []
+    }
+  }
+
+  /**
+   * Get recommended products for post-purchase upselling
+   */
+  async getRecommendedProducts(orderId: string, limit: number = 4) {
+    try {
+      const order = await prisma.order.findUnique({
         where: { id: orderId },
-        data: { status: OrderStatus.CANCELLED },
         include: {
           items: {
             include: {
-              wine: {
-                include: {
-                  images: {
-                    where: { isPrimary: true },
-                    take: 1
-                  }
-                }
-              }
+              wine: true
             }
-          },
-          user: {
-            select: {
-              id: true,
-              email: true,
-              firstName: true,
-              lastName: true
-            }
-          },
-          shippingAddress: true,
-          payments: true,
-          shipping: true
-        }
-      });
-    });
-
-    return this.transformOrder(cancelledOrder);
-  }
-
-  /**
-   * Update order payment details
-   */
-  async updateOrderPayment(orderId: string, paymentDetails: Partial<PaymentDetails>): Promise<void> {
-    // Find existing payment for this order
-    const existingPayment = await prisma.payment.findFirst({
-      where: { orderId }
-    })
-
-    if (existingPayment) {
-      await prisma.payment.update({
-        where: { id: existingPayment.id },
-        data: {
-          method: paymentDetails.method?.toUpperCase() as any,
-          currency: paymentDetails.currency || existingPayment.currency,
-          amount: paymentDetails.amount || existingPayment.amount,
-          cryptoAmount: paymentDetails.cryptoAmount || null,
-          cryptoCurrency: paymentDetails.cryptoCurrency || null,
-          status: paymentDetails.status?.toUpperCase() as any,
-          transactionId: paymentDetails.transactionId || null,
-          transactionHash: paymentDetails.transactionHash || null,
-          paymentAddress: paymentDetails.paymentAddress || null,
-          expiresAt: paymentDetails.expiresAt || null,
-          updatedAt: new Date()
+          }
         }
       })
-    } else {
-      await prisma.payment.create({
-        data: {
-          orderId,
-          method: paymentDetails.method!.toUpperCase() as any,
-          currency: paymentDetails.currency!,
-          amount: paymentDetails.amount!,
-          cryptoAmount: paymentDetails.cryptoAmount || null,
-          cryptoCurrency: paymentDetails.cryptoCurrency || null,
-          status: paymentDetails.status!.toUpperCase() as any,
-          transactionId: paymentDetails.transactionId || null,
-          transactionHash: paymentDetails.transactionHash || null,
-          paymentAddress: paymentDetails.paymentAddress || null,
-          expiresAt: paymentDetails.expiresAt || null
-        }
-      })
-    }
-  }
 
-  /**
-   * Update order payment status
-   */
-  async updateOrderPaymentStatus(orderId: string, statusUpdate: { status: string; transactionHash?: string }): Promise<void> {
-    const payment = await prisma.payment.findFirst({
-      where: { orderId }
-    });
-
-    if (!payment) {
-      throw new AppError('Payment not found for order', 404);
-    }
-
-    await prisma.payment.update({
-      where: { id: payment.id },
-      data: {
-        status: statusUpdate.status.toUpperCase() as any,
-        transactionHash: statusUpdate.transactionHash || payment.transactionHash,
-        updatedAt: new Date()
+      if (!order) {
+        return []
       }
-    });
 
-    // Update order status based on payment status
-    if (statusUpdate.status === 'completed') {
-      await this.updateOrderStatus(orderId, OrderStatus.CONFIRMED);
-    } else if (statusUpdate.status === 'failed' || statusUpdate.status === 'expired') {
-      await this.updateOrderStatus(orderId, OrderStatus.CANCELLED);
+      // Get wines from similar categories based on wine category field
+      const orderedCategories = order.items.map(item => item.wine?.category).filter(Boolean)
+      const orderedWineIds = order.items.map(item => item.wineId)
+
+      const recommendations = await prisma.wine.findMany({
+        where: {
+          id: { notIn: orderedWineIds },
+          category: { in: orderedCategories },
+          isActive: true
+        },
+        include: {
+          images: true,
+          prices: true
+        },
+        take: limit,
+        orderBy: {
+          createdAt: 'desc'
+        }
+      })
+
+      return recommendations
+    } catch (error) {
+      logger.error('Error getting recommended products', {
+        orderId,
+        error: error instanceof Error ? error.message : 'Unknown error'
+      })
+      return []
     }
+  }
+
+  /**
+   * Email order receipt
+   */
+  async emailOrderReceipt(orderId: string) {
+    try {
+      const order = await this.getOrderById(orderId)
+      
+      if (!order) {
+        throw new Error('Order not found')
+      }
+
+      // Send receipt email using the email service
+      await orderNotificationService.sendOrderConfirmation(order as any)
+
+      logger.info('Order receipt emailed', {
+        orderId,
+        orderNumber: (order as any).orderNumber,
+        email: (order as any).user?.email
+      })
+
+      return { success: true }
+    } catch (error) {
+      logger.error('Error emailing order receipt', {
+        orderId,
+        error: error instanceof Error ? error.message : 'Unknown error'
+      })
+      throw error
+    }
+  }
+
+  /**
+   * Get order tracking information
+   */
+  async getOrderTracking(orderId: string) {
+    try {
+      const order = await this.getOrderById(orderId)
+      
+      if (!order) {
+        throw new Error('Order not found')
+      }
+
+      // If order has tracking number, get detailed tracking info
+      if ((order as any).shipping?.trackingNumber) {
+        const trackingInfo = await orderTrackingService.getTrackingInfo((order as any).shipping.trackingNumber)
+        return trackingInfo
+      }
+
+      // Return basic order status information
+      return {
+        trackingNumber: null,
+        carrier: null,
+        status: (order as any).status,
+        estimatedDelivery: (order as any).shipping?.estimatedDelivery,
+        actualDelivery: (order as any).shipping?.actualDelivery,
+        trackingEvents: []
+      }
+    } catch (error) {
+      logger.error('Error getting order tracking', {
+        orderId,
+        error: error instanceof Error ? error.message : 'Unknown error'
+      })
+      throw error
+    }
+  }
+
+  /**
+   * Generate unique order number
+   */
+  private generateOrderNumber(): string {
+    const timestamp = Date.now().toString()
+    const random = Math.random().toString(36).substring(2, 8).toUpperCase()
+    return `WO-${timestamp.slice(-6)}-${random}`
   }
 }
 
-export const orderService = new OrderService();
+export const orderService = new OrderService()

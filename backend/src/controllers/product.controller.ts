@@ -22,39 +22,80 @@ export class ProductController {
    */
   getWines = async (req: Request, res: Response): Promise<void> => {
     try {
+      logger.info('getWines controller called with query:', req.query)
+      
+      const sortBy = req.query.sortBy as string
+      const validSortBy = ['name', 'createdAt', 'rating', 'vintage', 'price'].includes(sortBy) ? sortBy : 'createdAt'
+      
       const params: WineSearchParams = {
         page: parseInt(req.query.page as string) || 1,
         limit: parseInt(req.query.limit as string) || 20,
-        sortBy: req.query.sortBy as any || 'createdAt',
-        sortOrder: req.query.sortOrder as 'asc' | 'desc' || 'desc',
-        ...(req.query.category && {
-          category: Array.isArray(req.query.category) ? req.query.category as any : [req.query.category] as any
-        }),
-        ...(req.query.region && {
-          region: Array.isArray(req.query.region) ? req.query.region as string[] : [req.query.region] as string[]
-        }),
-        ...(req.query.producer && {
-          producer: Array.isArray(req.query.producer) ? req.query.producer as string[] : [req.query.producer] as string[]
-        }),
-        ...((req.query.vintageMin || req.query.vintageMax) && {
-          vintage: {
-            ...(req.query.vintageMin && { min: parseInt(req.query.vintageMin as string) }),
-            ...(req.query.vintageMax && { max: parseInt(req.query.vintageMax as string) })
-          }
-        }),
-        ...((req.query.priceMin || req.query.priceMax || req.query.priceCurrency) && {
-          price: {
-            ...(req.query.priceMin && { min: parseFloat(req.query.priceMin as string) }),
-            ...(req.query.priceMax && { max: parseFloat(req.query.priceMax as string) }),
-            ...(req.query.priceCurrency && { currency: req.query.priceCurrency as any })
-          }
-        }),
-        ...(req.query.featured && { featured: req.query.featured === 'true' }),
-        ...(req.query.availability && { availability: req.query.availability === 'true' }),
-        ...(req.query.search && { search: req.query.search as string })
+        sortBy: validSortBy as any,
+        sortOrder: req.query.sortOrder as 'asc' | 'desc' || 'desc'
       }
 
+      // Add optional filters only if they exist
+      if (req.query.search) {
+        params.search = req.query.search as string
+      }
+      
+      // Handle category filter (can be single value or array)
+      if (req.query.category) {
+        params.category = Array.isArray(req.query.category) 
+          ? req.query.category as any 
+          : [req.query.category] as any
+      }
+      
+      // Handle region filter (can be single value or array)
+      if (req.query.region) {
+        params.region = Array.isArray(req.query.region) 
+          ? req.query.region as string[] 
+          : [req.query.region] as string[]
+        logger.info('Region filter applied:', params.region)
+      }
+      
+      // Handle producer filter (can be single value or array)
+      if (req.query.producer) {
+        params.producer = Array.isArray(req.query.producer) 
+          ? req.query.producer as string[] 
+          : [req.query.producer] as string[]
+      }
+      
+      // Handle vintage filter (can be single value or range)
+      if (req.query.vintage) {
+        const vintageValue = parseInt(req.query.vintage as string)
+        params.vintage = {
+          min: vintageValue,
+          max: vintageValue
+        }
+      } else if (req.query.vintageMin || req.query.vintageMax) {
+        params.vintage = {
+          ...(req.query.vintageMin && { min: parseInt(req.query.vintageMin as string) }),
+          ...(req.query.vintageMax && { max: parseInt(req.query.vintageMax as string) })
+        }
+      }
+      
+      // Handle price filter
+      if (req.query.priceMin || req.query.priceMax || req.query.priceCurrency) {
+        params.price = {
+          ...(req.query.priceMin && { min: parseFloat(req.query.priceMin as string) }),
+          ...(req.query.priceMax && { max: parseFloat(req.query.priceMax as string) }),
+          ...(req.query.priceCurrency && { currency: req.query.priceCurrency as any })
+        }
+      }
+      
+      // Handle boolean filters
+      if (req.query.featured) {
+        params.featured = req.query.featured === 'true'
+      }
+      
+      if (req.query.availability) {
+        params.availability = req.query.availability === 'true'
+      }
+
+      logger.info('Calling productService.getWines with params:', params)
       const result = await this.productService.getWines(params)
+      logger.info('Got result from productService:', { count: result?.wines?.length })
       
       ResponseHelper.success(res, result)
     } catch (error) {
@@ -232,7 +273,7 @@ export class ProductController {
       }
 
       const limit = parseInt(req.query.limit as string) || 10
-      const suggestions = await this.productService.getSearchSuggestions(query, limit)
+      const suggestions = await this.productService.getSearchSuggestions(query)
       
       ResponseHelper.success(res, suggestions)
     } catch (error) {

@@ -8,10 +8,10 @@ const router = Router();
 
 // Public routes
 router.get('/collections', nftController.getCollections);
-router.get('/collections/:id', nftController.getCollection);
+router.get('/collections/:id', nftController.getCollectionById);
 router.get('/wines', validateRequest(nftValidation.getWineNFTs), nftController.getWineNFTs);
-router.get('/wines/:id', nftController.getNFT);
-router.get('/verify/:tokenId/:ownerAddress', nftController.verifyOwnership);
+router.get('/wines/:id', nftController.getNFTById);
+router.get('/verify/:tokenId/:ownerAddress', nftController.verifyNFTOwnership);
 router.get('/transactions/:transactionId', nftController.getTransactionStatus);
 
 // Protected routes
@@ -24,7 +24,7 @@ router.post('/purchase',
 router.post('/mint', 
   authenticateToken, 
   validateRequest(nftValidation.mintNFT), 
-  nftController.mintNFT
+  nftController.purchaseNFT
 );
 
 export default router;

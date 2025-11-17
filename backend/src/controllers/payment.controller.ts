@@ -1,10 +1,11 @@
 import { Request, Response } from 'express';
 import { cryptoPaymentService } from '../services/crypto-payment.service';
-import { stripePaymentService } from '../services/stripe-payment.service';
 import { orderService } from '../services/order.service';
+import { paymentSecurityService } from '../services/payment-security.service';
+import { paymentNotificationService } from '../services/payment-notification.service';
 import { logger } from '../utils/logger';
 import { ResponseHelper } from '../utils/response';
-import { CryptoPaymentRequest, StripePaymentRequest } from '../types/payment';
+import { CryptoPaymentRequest } from '../types/payment';
 
 export class PaymentController {
   /**
@@ -45,11 +46,12 @@ export class PaymentController {
   }
 
   /**
-   * Initiate cryptocurrency payment
+   * Initiate cryptocurrency payment with enhanced security
    */
   async initiateCryptoPayment(req: Request, res: Response) {
     try {
       const paymentRequest: CryptoPaymentRequest = req.body;
+      const userIp = req.ip || req.connection.remoteAddress;
 
       // Validate order exists
       const order = await orderService.getOrderById(paymentRequest.orderId);
@@ -57,20 +59,44 @@ export class PaymentController {
         return ResponseHelper.notFound(res, 'Order not found');
       }
 
+      // Security validation
+      const securityCheck = await paymentSecurityService.validatePaymentSecurity(
+        paymentRequest, 
+        userIp
+      );
+
+      if (!securityCheck.isValid) {
+        logger.warn('Payment blocked due to security concerns', {
+          orderId: paymentRequest.orderId,
+          reason: securityCheck.reason,
+          riskScore: securityCheck.riskScore
+        });
+
+        await paymentSecurityService.logSuspiciousActivity({
+          type: 'payment_blocked',
+          orderId: paymentRequest.orderId,
+          ...(paymentRequest.customerEmail && { userEmail: paymentRequest.customerEmail }),
+          ...(userIp && { userIp }),
+          description: securityCheck.reason || 'Security validation failed',
+          riskScore: securityCheck.riskScore
+        });
+
+        return ResponseHelper.error(res, 'Payment cannot be processed due to security concerns', 403);
+      }
+
       // Create crypto payment
       const paymentResponse = await cryptoPaymentService.createCryptoPayment(paymentRequest);
 
-      // Update order with payment details
-      await orderService.updateOrderPayment(paymentRequest.orderId, {
-        method: 'crypto',
-        currency: paymentRequest.cryptoCurrency,
-        amount: paymentRequest.amount,
-        cryptoAmount: paymentResponse.amount,
-        cryptoCurrency: paymentRequest.cryptoCurrency,
-        status: 'pending',
-        transactionId: paymentResponse.paymentId,
-        paymentAddress: paymentResponse.paymentAddress,
-        expiresAt: new Date(paymentResponse.expiresAt)
+      // Update order status
+      await orderService.updateOrderStatus(paymentRequest.orderId, 'PENDING');
+
+      // Schedule timeout warning notification
+      await paymentNotificationService.scheduleTimeoutWarning(paymentResponse.paymentId);
+
+      logger.info('Crypto payment initiated successfully', {
+        paymentId: paymentResponse.paymentId,
+        orderId: paymentRequest.orderId,
+        riskScore: securityCheck.riskScore
       });
 
       return ResponseHelper.success(res, paymentResponse);
@@ -101,11 +127,11 @@ export class PaymentController {
   }
 
   /**
-   * Handle crypto payment callback/webhook
+   * Handle crypto payment callback/webhook with enhanced processing
    */
   async handleCryptoCallback(req: Request, res: Response) {
     try {
-      const signature = req.headers['x-coingate-signature'] as string;
+      const signature = req.headers['x-payment-signature'] as string;
       const payload = req.body;
 
       // Validate callback signature
@@ -113,17 +139,13 @@ export class PaymentController {
         return ResponseHelper.unauthorized(res, 'Invalid callback signature');
       }
 
-      const { order_id, status, payment_hash } = payload;
+      // Process the callback
+      await cryptoPaymentService.processPaymentCallback(payload);
 
-      // Update order payment status
-      if (order_id) {
-        await orderService.updateOrderPaymentStatus(order_id, {
-          status: status,
-          transactionHash: payment_hash
-        });
-      }
-
-      logger.info(`Payment callback processed for order ${order_id}: ${status}`);
+      logger.info(`Payment callback processed successfully`, { 
+        orderId: payload.orderId, 
+        status: payload.status 
+      });
       
       return ResponseHelper.success(res, { received: true });
     } catch (error) {
@@ -133,127 +155,121 @@ export class PaymentController {
   }
 
   /**
-   * Initiate Stripe payment
+   * Update payment status manually (admin endpoint)
    */
-  async initiateStripePayment(req: Request, res: Response) {
+  async updatePaymentStatus(req: Request, res: Response) {
     try {
-      const paymentRequest: StripePaymentRequest = req.body;
+      const { paymentId } = req.params;
+      const { status, transactionHash } = req.body;
 
-      // Validate order exists
-      const order = await orderService.getOrderById(paymentRequest.orderId);
-      if (!order) {
-        return ResponseHelper.notFound(res, 'Order not found');
+      if (!paymentId) {
+        return ResponseHelper.badRequest(res, 'Payment ID is required');
       }
 
-      // Create Stripe payment
-      const paymentResponse = await stripePaymentService.createPaymentIntent(paymentRequest);
+      await cryptoPaymentService.updatePaymentStatus(paymentId, status, transactionHash);
 
-      // Update order with payment details
-      await orderService.updateOrderPayment(paymentRequest.orderId, {
-        method: 'stripe',
-        currency: paymentRequest.currency,
-        amount: paymentRequest.amount,
-        status: 'pending',
-        transactionId: paymentResponse.paymentIntentId
+      return ResponseHelper.success(res, { 
+        message: 'Payment status updated successfully',
+        paymentId,
+        status 
       });
-
-      return ResponseHelper.success(res, paymentResponse);
     } catch (error) {
-      logger.error('Error initiating Stripe payment:', error);
-      const errorMessage = stripePaymentService.handlePaymentError(error);
-      return ResponseHelper.error(res, errorMessage, 500);
+      logger.error('Error updating payment status:', error);
+      return ResponseHelper.error(res, 'Failed to update payment status', 500);
     }
   }
 
   /**
-   * Create Stripe payment intent for Elements
+   * Generate payment receipt
    */
-  async createStripePaymentIntent(req: Request, res: Response) {
+  async generateReceipt(req: Request, res: Response) {
     try {
-      const { orderId, amount, currency, customerEmail } = req.body;
+      const { paymentId } = req.params;
 
-      // Validate order exists
-      const order = await orderService.getOrderById(orderId);
-      if (!order) {
-        return ResponseHelper.notFound(res, 'Order not found');
+      if (!paymentId) {
+        return ResponseHelper.badRequest(res, 'Payment ID is required');
       }
 
-      // Create payment intent for Elements
-      const paymentResponse = await stripePaymentService.createPaymentIntentForElements(
-        amount,
-        currency,
-        customerEmail,
-        orderId
-      );
+      const receipt = await cryptoPaymentService.generatePaymentReceipt(paymentId);
 
-      // Update order with payment details
-      await orderService.updateOrderPayment(orderId, {
-        method: 'stripe',
-        currency: currency,
-        amount: amount,
-        status: 'pending',
-        transactionId: paymentResponse.paymentIntentId
-      });
-
-      return ResponseHelper.success(res, paymentResponse);
+      return ResponseHelper.success(res, receipt);
     } catch (error) {
-      logger.error('Error creating Stripe payment intent:', error);
-      const errorMessage = stripePaymentService.handlePaymentError(error);
-      return ResponseHelper.error(res, errorMessage, 500);
+      logger.error('Error generating receipt:', error);
+      return ResponseHelper.error(res, 'Failed to generate receipt', 500);
     }
   }
 
   /**
-   * Retry failed Stripe payment
+   * Get payment details
    */
-  async retryStripePayment(req: Request, res: Response) {
+  async getPaymentDetails(req: Request, res: Response) {
     try {
-      const { paymentIntentId } = req.params;
-      const { maxRetries = 3 } = req.body;
+      const { paymentId } = req.params;
 
-      if (!paymentIntentId) {
-        return ResponseHelper.badRequest(res, 'Payment intent ID is required');
+      if (!paymentId) {
+        return ResponseHelper.badRequest(res, 'Payment ID is required');
       }
 
-      const paymentIntent = await stripePaymentService.retryPayment(paymentIntentId, maxRetries);
+      const payment = await cryptoPaymentService.getPaymentDetails(paymentId);
+
+      return ResponseHelper.success(res, payment);
+    } catch (error) {
+      logger.error('Error getting payment details:', error);
+      return ResponseHelper.error(res, 'Failed to get payment details', 500);
+    }
+  }
+
+
+
+  /**
+   * Get wallet address for a specific cryptocurrency
+   */
+  async getWalletAddress(req: Request, res: Response) {
+    try {
+      const { currency } = req.params;
+
+      if (!currency) {
+        return ResponseHelper.badRequest(res, 'Currency is required');
+      }
+
+      const walletAddress = cryptoPaymentService.getWalletAddress(currency as any);
+      const networkInfo = cryptoPaymentService.getNetworkInfo(currency as any);
 
       return ResponseHelper.success(res, {
-        paymentIntentId: paymentIntent.id,
-        status: paymentIntent.status
+        currency,
+        walletAddress,
+        networkInfo
       });
     } catch (error) {
-      logger.error('Error retrying Stripe payment:', error);
-      const errorMessage = stripePaymentService.handlePaymentError(error);
-      return ResponseHelper.error(res, errorMessage, 500);
+      logger.error('Error getting wallet address:', error);
+      return ResponseHelper.error(res, 'Failed to get wallet address', 500);
     }
   }
 
   /**
-   * Handle Stripe webhook
+   * Get all supported wallet addresses
    */
-  async handleStripeWebhook(req: Request, res: Response) {
+  async getAllWalletAddresses(req: Request, res: Response) {
     try {
-      const signature = req.headers['stripe-signature'] as string;
-      const payload = req.body;
-
-      const event = await stripePaymentService.validateWebhook(payload, signature);
-      
-      if (event.type === 'payment_intent.succeeded') {
-        const paymentIntent = event.data.object;
-        const orderId = paymentIntent.metadata.orderId;
-
-        if (orderId) {
-          await orderService.updateOrderPaymentStatus(orderId, {
-            status: 'completed',
-            transactionHash: paymentIntent.id
-          });
+      const wallets = {
+        BTC: {
+          address: cryptoPaymentService.getWalletAddress('BTC'),
+          network: cryptoPaymentService.getNetworkInfo('BTC')
+        },
+        ETH: {
+          address: cryptoPaymentService.getWalletAddress('ETH'),
+          network: cryptoPaymentService.getNetworkInfo('ETH')
+        },
+        USDT_TRC20: {
+          address: cryptoPaymentService.getWalletAddress('USDT_TRC20'),
+          network: cryptoPaymentService.getNetworkInfo('USDT_TRC20')
         }
-      }
+      };
 
-      return ResponseHelper.success(res, { received: true });
+      return ResponseHelper.success(res, wallets);
     } catch (error) {
-      logger.error('Error processing Stripe webhook:', error);
-      return ResponseHelper.error(res, 'Failed to process webhook', 500);
+      logger.error('Error getting wallet addresses:', error);
+      return ResponseHelper.error(res, 'Failed to get wallet addresses', 500);
     }
   }
 
@@ -273,14 +289,14 @@ export class PaymentController {
         return ResponseHelper.notFound(res, 'Order not found');
       }
 
-      const payment = order.payments && order.payments.length > 0 ? order.payments[0] : null;
+      const payment = order.payment;
 
       return ResponseHelper.success(res, {
         orderId,
-        paymentStatus: payment?.status,
-        paymentMethod: payment?.method,
-        transactionId: payment?.transactionId,
-        transactionHash: payment?.transactionHash
+        paymentStatus: Array.isArray(payment) ? 'pending' : (payment as any)?.status,
+        paymentMethod: Array.isArray(payment) ? 'unknown' : (payment as any)?.method,
+        transactionId: Array.isArray(payment) ? '' : (payment as any)?.transactionHash,
+        transactionHash: Array.isArray(payment) ? '' : (payment as any)?.transactionHash
       });
     } catch (error) {
       logger.error('Error getting payment status:', error);

@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { affiliateController, loyaltyController } from '@/controllers/affiliate.controller';
+import { affiliateController } from '@/controllers/affiliate.controller';
 import { validateRequest } from '@/middleware/joi-validation';
 import { affiliateValidation } from '@/validation/affiliate.validation';
 import { authenticateToken, requireAdmin } from '@/middleware/auth';
@@ -19,24 +19,22 @@ router.post('/track',
 );
 
 // Loyalty routes
-router.get('/loyalty/status', authenticateToken, loyaltyController.getUserLoyaltyStatus);
+router.get('/loyalty/status', authenticateToken, affiliateController.getLoyaltyStatus);
 router.get('/loyalty/transactions', 
   authenticateToken, 
-  validateRequest(affiliateValidation.getUserTransactions), 
-  loyaltyController.getUserTransactions
+  affiliateController.getLoyaltyTransactions
 );
-router.get('/loyalty/rewards', loyaltyController.getAvailableRewards);
+router.get('/loyalty/rewards', affiliateController.getAvailableRewards);
 router.post('/loyalty/rewards/:rewardId/redeem', 
   authenticateToken, 
-  loyaltyController.redeemReward
+  affiliateController.redeemReward
 );
 
 // Admin routes
 router.post('/loyalty/award', 
   authenticateToken, 
   requireAdmin, 
-  validateRequest(affiliateValidation.awardPoints), 
-  loyaltyController.awardPoints
+  affiliateController.awardPoints
 );
 
 export default router;

@@ -1,17 +1,13 @@
-export type SupportedCryptoCurrency = 'BTC' | 'ETH' | 'SOL' | 'DOGE' | 'LTC' | 'USDC' | 'USDT';
+export type SupportedCryptoCurrency = 'BTC' | 'ETH' | 'USDT_TRC20';
 
-export type PaymentMethod = 'crypto' | 'stripe' | 'paypal';
+export type PaymentMethod = 'crypto' | 'paypal';
 
 export type PaymentStatus = 'pending' | 'confirming' | 'completed' | 'failed' | 'expired' | 'cancelled' | 'refunded';
 
 export interface CryptoRates {
   BTC: number;
   ETH: number;
-  SOL: number;
-  DOGE: number;
-  LTC: number;
-  USDC: number;
-  USDT: number;
+  USDT_TRC20: number;
   lastUpdated: Date;
 }
 
@@ -61,19 +57,7 @@ export interface CryptoPaymentDetails {
   requiredConfirmations?: number;
 }
 
-export interface StripePaymentRequest {
-  orderId: string;
-  amount: number;
-  currency: string;
-  customerEmail: string;
-  paymentMethodId: string;
-}
 
-export interface StripePaymentResponse {
-  paymentIntentId: string;
-  clientSecret: string;
-  status: string;
-}
 
 export interface PaymentCallback {
   paymentId: string;

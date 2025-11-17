@@ -31,9 +31,9 @@ export class AdminCustomerController {
       
       if (search) {
         where.OR = [
-          { email: { contains: search as string, mode: 'insensitive' } },
-          { firstName: { contains: search as string, mode: 'insensitive' } },
-          { lastName: { contains: search as string, mode: 'insensitive' } }
+          { email: { contains: search as string } },
+          { firstName: { contains: search as string } },
+          { lastName: { contains: search as string } }
         ]
       }
 
@@ -64,8 +64,7 @@ export class AdminCustomerController {
             updatedAt: true,
             _count: {
               select: {
-                orders: true,
-                reviews: true
+                orders: true
               }
             },
             orders: {
@@ -77,13 +76,6 @@ export class AdminCustomerController {
               where: {
                 status: { in: ['CONFIRMED', 'PROCESSING', 'SHIPPED', 'DELIVERED'] }
               }
-            },
-            loyaltyStatus: {
-              select: {
-                tier: true,
-                points: true,
-                totalSpent: true
-              }
             }
           }
         }),
@@ -91,8 +83,8 @@ export class AdminCustomerController {
       ])
 
       // Calculate customer statistics
-      const customersWithStats = customers.map(customer => {
-        const totalSpent = customer.orders.reduce((sum, order) => sum + Number(order.totalAmount), 0)
+      const customersWithStats = customers.map((customer: any) => {
+        const totalSpent = customer.orders.reduce((sum: number, order: any) => sum + Number(order.totalAmount), 0)
         const orderCount = customer._count.orders
         const averageOrderValue = orderCount > 0 ? totalSpent / orderCount : 0
 
@@ -101,8 +93,7 @@ export class AdminCustomerController {
           statistics: {
             totalSpent,
             orderCount,
-            averageOrderValue,
-            reviewCount: customer._count.reviews
+            averageOrderValue
           }
         }
       })
@@ -114,8 +105,9 @@ export class AdminCustomerController {
       })
       return ResponseHelper.internalServerError(res, 'Failed to fetch customers')
     }
-  }  
-/**
+  }
+
+  /**
    * Get single customer by ID
    */
   async getCustomerById(req: Request, res: Response) {
@@ -137,9 +129,6 @@ export class AdminCustomerController {
           emailVerified: true,
           createdAt: true,
           updatedAt: true,
-          addresses: true,
-          preferences: true,
-          loyaltyStatus: true,
           orders: {
             include: {
               items: {
@@ -153,29 +142,14 @@ export class AdminCustomerController {
                   }
                 }
               },
-              payments: true,
-              shipping: true
+              payment: true
             },
             orderBy: { createdAt: 'desc' },
             take: 20
           },
-          reviews: {
-            include: {
-              wine: {
-                select: {
-                  name: true,
-                  producer: true,
-                  vintage: true
-                }
-              }
-            },
-            orderBy: { createdAt: 'desc' },
-            take: 10
-          },
           _count: {
             select: {
-              orders: true,
-              reviews: true
+              orders: true
             }
           }
         }
@@ -186,8 +160,8 @@ export class AdminCustomerController {
       }
 
       // Calculate customer statistics
-      const totalSpent = customer.orders.reduce((sum, order) => sum + Number(order.totalAmount), 0)
-      const completedOrders = customer.orders.filter(order => 
+      const totalSpent = customer.orders.reduce((sum: number, order: any) => sum + Number(order.totalAmount), 0)
+      const completedOrders = customer.orders.filter((order: any) => 
         ['CONFIRMED', 'PROCESSING', 'SHIPPED', 'DELIVERED'].includes(order.status)
       ).length
       const averageOrderValue = completedOrders > 0 ? totalSpent / completedOrders : 0
@@ -199,7 +173,6 @@ export class AdminCustomerController {
           orderCount: customer._count.orders,
           completedOrders,
           averageOrderValue,
-          reviewCount: customer._count.reviews,
           lastOrderDate: customer.orders[0]?.createdAt || null
         }
       }
@@ -253,7 +226,7 @@ export class AdminCustomerController {
         oldStatus: existingCustomer.isActive,
         newStatus: isActive,
         reason,
-        adminId: req.admin?.id 
+        adminId: (req as any).admin?.id 
       })
 
       return ResponseHelper.success(res, {
@@ -264,7 +237,7 @@ export class AdminCustomerController {
       logger.error('Update customer status error', { 
         error: error instanceof Error ? error.message : 'Unknown error',
         customerId: req.params.id,
-        adminId: req.admin?.id
+        adminId: (req as any).admin?.id
       })
       return ResponseHelper.internalServerError(res, 'Failed to update customer status')
     }
@@ -291,7 +264,6 @@ export class AdminCustomerController {
         totalCustomers,
         activeCustomers,
         verifiedCustomers,
-        customersByTier,
         newCustomersOverTime,
         topCustomers
       ] = await Promise.all([
@@ -306,17 +278,6 @@ export class AdminCustomerController {
         // Email verified customers
         prisma.user.count({ 
           where: { ...where, emailVerified: true } 
-        }),
-
-        // Customers by loyalty tier
-        prisma.loyaltyStatus.groupBy({
-          by: ['tier'],
-          where: {
-            user: where
-          },
-          _count: {
-            userId: true
-          }
         }),
 
         // New customers over time (last 30 days)
@@ -355,12 +316,6 @@ export class AdminCustomerController {
               where: {
                 status: { in: ['CONFIRMED', 'PROCESSING', 'SHIPPED', 'DELIVERED'] }
               }
-            },
-            loyaltyStatus: {
-              select: {
-                tier: true,
-                totalSpent: true
-              }
             }
           },
           take: 10
@@ -369,18 +324,17 @@ export class AdminCustomerController {
 
       // Calculate top customers with spending
       const topCustomersWithSpending = topCustomers
-        .map(customer => ({
+        .map((customer: any) => ({
           ...customer,
-          totalSpent: customer.orders.reduce((sum, order) => sum + Number(order.totalAmount), 0),
+          totalSpent: customer.orders.reduce((sum: number, order: any) => sum + Number(order.totalAmount), 0),
           orderCount: customer.orders.length
         }))
-        .sort((a, b) => b.totalSpent - a.totalSpent)
+        .sort((a: any, b: any) => b.totalSpent - a.totalSpent)
 
       return ResponseHelper.success(res, {
         totalCustomers,
         activeCustomers,
         verifiedCustomers,
-        customersByTier,
         newCustomersOverTime,
         topCustomers: topCustomersWithSpending,
         metrics: {
@@ -411,9 +365,9 @@ export class AdminCustomerController {
         where: {
           role: 'CUSTOMER',
           OR: [
-            { email: { contains: q as string, mode: 'insensitive' } },
-            { firstName: { contains: q as string, mode: 'insensitive' } },
-            { lastName: { contains: q as string, mode: 'insensitive' } }
+            { email: { contains: q as string } },
+            { firstName: { contains: q as string } },
+            { lastName: { contains: q as string } }
           ]
         },
         select: {

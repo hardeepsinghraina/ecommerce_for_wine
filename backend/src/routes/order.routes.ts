@@ -52,4 +52,19 @@ router.put('/:orderId/status',
 // Cancel order
 router.put('/:orderId/cancel', orderController.cancelOrder);
 
+// Modify order
+router.put('/:orderId/modify', orderController.modifyOrder);
+
+// Get order receipt
+router.get('/:orderId/receipt', orderController.getOrderReceipt);
+
+// Get order recommendations
+router.get('/:orderId/recommendations', orderController.getOrderRecommendations);
+
+// Email order receipt
+router.post('/:orderId/email-receipt', orderController.emailOrderReceipt);
+
+// Get order tracking information
+router.get('/:orderId/tracking', orderController.getOrderTracking);
+
 export default router;

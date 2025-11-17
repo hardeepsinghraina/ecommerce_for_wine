@@ -1,14 +1,13 @@
 import { PrismaClient } from '@prisma/client'
-import { 
-  Wine, 
-  CreateWineRequest, 
-  UpdateWineRequest, 
-  WineFilters, 
-  WineSearchParams, 
+import {
+  Wine,
+  CreateWineRequest,
+  UpdateWineRequest,
+  WineFilters,
+  WineSearchParams,
   WineListResponse,
   WineDetailResponse,
-  WineCategory,
-  Currency
+  WineCategory
 } from '../types/product'
 import { AppError } from '../middleware/joi-validation'
 import { logger } from '../utils/logger'
@@ -33,8 +32,11 @@ export class ProductService {
         ...filters
       } = params
 
+      logger.info('getWines service called with filters:', filters)
+
       const skip = (page - 1) * limit
       const where = this.buildWhereClause(filters)
+      logger.info('Built where clause:', JSON.stringify(where, null, 2))
       const orderBy = this.buildOrderByClause(sortBy, sortOrder)
 
       const [wines, total] = await Promise.all([
@@ -44,19 +46,7 @@ export class ProductService {
           take: limit,
           orderBy,
           include: {
-            prices: {
-              where: { isActive: true }
-            },
-            inventory: true,
-            images: {
-              orderBy: { sortOrder: 'asc' }
-            },
-            specifications: true,
-            reviews: {
-              select: {
-                rating: true
-              }
-            }
+            specification: true
           }
         }),
         this.prisma.wine.count({ where })
@@ -87,26 +77,8 @@ export class ProductService {
       const wine = await this.prisma.wine.findUnique({
         where: { id },
         include: {
-          prices: {
-            where: { isActive: true }
-          },
-          inventory: true,
-          images: {
-            orderBy: { sortOrder: 'asc' }
-          },
-          specifications: true,
-          reviews: {
-            include: {
-              user: {
-                select: {
-                  firstName: true,
-                  lastName: true
-                }
-              }
-            },
-            orderBy: { createdAt: 'desc' }
-          },
-          nfts: true
+          specification: true,
+          nftCollection: true
         }
       })
 
@@ -123,25 +95,15 @@ export class ProductService {
         },
         take: 4,
         include: {
-          prices: {
-            where: { isActive: true }
-          },
-          images: {
-            where: { isPrimary: true }
-          }
+          specification: true
         }
       })
-
-      // Calculate average rating
-      const averageRating = wine.reviews.length > 0
-        ? wine.reviews.reduce((sum, review) => sum + review.rating, 0) / wine.reviews.length
-        : 0
 
       return {
         ...this.transformWineData(wine),
         relatedWines: relatedWines.map(this.transformWineData),
-        averageRating: Math.round(averageRating * 10) / 10,
-        reviewCount: wine.reviews.length
+        averageRating: 0,
+        reviewCount: 0
       }
     } catch (error) {
       if (error instanceof AppError) throw error
@@ -155,55 +117,29 @@ export class ProductService {
    */
   async createWine(data: CreateWineRequest): Promise<Wine> {
     try {
-      const createData: any = {
-        name: data.name,
-        producer: data.producer,
-        region: data.region,
-        vintage: data.vintage,
-        category: data.category,
-        description: data.description,
-        tastingNotes: data.tastingNotes || null,
-        alcoholContent: data.alcoholContent,
-        bottleSize: data.bottleSize,
-        sku: data.sku,
-        prices: {
-          create: data.prices.map(price => ({
-            currency: price.currency,
-            price: price.price
-          }))
-        },
-        inventory: {
-          create: data.inventory.map(inv => ({
-            quantity: inv.quantity,
-            location: inv.location || 'main_warehouse'
-          }))
-        },
-        images: {
-          create: data.images
-        }
-      }
-
-      if (data.specifications) {
-        createData.specifications = {
-          create: data.specifications
-        }
-      }
-
       const wine = await this.prisma.wine.create({
-        data: createData,
+        data: {
+          sku: `WINE-${Date.now()}`,
+          name: data.name,
+          producer: data.producer,
+          region: data.region,
+          vintage: data.vintage,
+          category: data.category,
+          description: data.description,
+          tastingNotes: data.tastingNotes || null,
+          alcoholContent: data.alcoholContent,
+          bottleSize: data.bottleSize,
+          originalPrice: data.prices.find(p => p.currency === 'EUR')?.price || 0,
+          currentPrice: data.prices.find(p => p.currency === 'EUR')?.price || 0,
+          price: data.prices.find(p => p.currency === 'EUR')?.price || 0,
+          currency: 'EUR',
+          stock: 0
+        },
         include: {
-          prices: {
-            where: { isActive: true }
-          },
-          inventory: true,
-          images: {
-            orderBy: { sortOrder: 'asc' }
-          },
-          specifications: true
+          specification: true
         }
       })
 
-      logger.info(`Wine created: ${wine.id}`)
       return this.transformWineData(wine)
     } catch (error) {
       logger.error('Error creating wine:', error)
@@ -216,14 +152,6 @@ export class ProductService {
    */
   async updateWine(id: string, data: UpdateWineRequest): Promise<Wine> {
     try {
-      const existingWine = await this.prisma.wine.findUnique({
-        where: { id }
-      })
-
-      if (!existingWine) {
-        throw new AppError('Wine not found', 404)
-      }
-
       const updateData: any = {}
       if (data.name !== undefined) updateData.name = data.name
       if (data.producer !== undefined) updateData.producer = data.producer
@@ -234,7 +162,6 @@ export class ProductService {
       if (data.tastingNotes !== undefined) updateData.tastingNotes = data.tastingNotes
       if (data.alcoholContent !== undefined) updateData.alcoholContent = data.alcoholContent
       if (data.bottleSize !== undefined) updateData.bottleSize = data.bottleSize
-      if (data.sku !== undefined) updateData.sku = data.sku
       if (data.isActive !== undefined) updateData.isActive = data.isActive
       if (data.isFeatured !== undefined) updateData.isFeatured = data.isFeatured
       if (data.isNftAvailable !== undefined) updateData.isNftAvailable = data.isNftAvailable
@@ -243,21 +170,12 @@ export class ProductService {
         where: { id },
         data: updateData,
         include: {
-          prices: {
-            where: { isActive: true }
-          },
-          inventory: true,
-          images: {
-            orderBy: { sortOrder: 'asc' }
-          },
-          specifications: true
+          specification: true
         }
       })
 
-      logger.info(`Wine updated: ${wine.id}`)
       return this.transformWineData(wine)
     } catch (error) {
-      if (error instanceof AppError) throw error
       logger.error('Error updating wine:', error)
       throw new AppError('Failed to update wine', 500)
     }
@@ -268,260 +186,29 @@ export class ProductService {
    */
   async deleteWine(id: string): Promise<void> {
     try {
-      const existingWine = await this.prisma.wine.findUnique({
-        where: { id }
-      })
-
-      if (!existingWine) {
-        throw new AppError('Wine not found', 404)
-      }
-
       await this.prisma.wine.delete({
         where: { id }
       })
-
-      logger.info(`Wine deleted: ${id}`)
     } catch (error) {
-      if (error instanceof AppError) throw error
       logger.error('Error deleting wine:', error)
       throw new AppError('Failed to delete wine', 500)
     }
   }
 
   /**
-   * Search wines with full-text search and pagination
+   * Search wines with text query
    */
-  async searchWines(query: string, params: WineSearchParams = {}): Promise<WineListResponse> {
+  async searchWines(query: string, params: WineSearchParams): Promise<WineListResponse> {
     try {
-      const {
-        page = 1,
-        limit = 20,
-        sortBy = 'createdAt',
-        sortOrder = 'desc',
-        ...filters
-      } = params
-
-      const skip = (page - 1) * limit
-      const baseWhere = this.buildWhereClause(filters)
-      
-      // Build search conditions
-      const searchConditions = query.trim() ? {
-        OR: [
-          { name: { contains: query, mode: 'insensitive' as const } },
-          { producer: { contains: query, mode: 'insensitive' as const } },
-          { region: { contains: query, mode: 'insensitive' as const } },
-          { description: { contains: query, mode: 'insensitive' as const } },
-          { tastingNotes: { contains: query, mode: 'insensitive' as const } },
-          { sku: { contains: query, mode: 'insensitive' as const } },
-          {
-            specifications: {
-              grapeVariety: {
-                hasSome: query.split(' ').map(term => term.toLowerCase())
-              }
-            }
-          }
-        ]
-      } : {}
-
-      const where = {
-        ...baseWhere,
-        ...searchConditions
+      const searchFilters: WineFilters = {
+        ...params,
+        search: query
       }
 
-      const orderBy = this.buildOrderByClause(sortBy, sortOrder)
-
-      const [wines, total] = await Promise.all([
-        this.prisma.wine.findMany({
-          where,
-          skip,
-          take: limit,
-          orderBy,
-          include: {
-            prices: {
-              where: { isActive: true }
-            },
-            inventory: true,
-            images: {
-              orderBy: { sortOrder: 'asc' }
-            },
-            specifications: true,
-            reviews: {
-              select: {
-                rating: true
-              }
-            }
-          }
-        }),
-        this.prisma.wine.count({ where })
-      ])
-
-      const totalPages = Math.ceil(total / limit)
-
-      return {
-        wines: wines.map(this.transformWineData),
-        total,
-        page,
-        limit,
-        totalPages,
-        hasNext: page < totalPages,
-        hasPrev: page > 1
-      }
+      return this.getWines({ ...params, ...searchFilters })
     } catch (error) {
       logger.error('Error searching wines:', error)
       throw new AppError('Failed to search wines', 500)
-    }
-  }
-
-  /**
-   * Get search suggestions for autocomplete
-   */
-  async getSearchSuggestions(query: string, limit: number = 10): Promise<{
-    wines: Array<{ id: string; name: string; producer: string; region: string }>;
-    producers: string[];
-    regions: string[];
-  }> {
-    try {
-      if (!query.trim()) {
-        return { wines: [], producers: [], regions: [] }
-      }
-
-      const searchQuery = query.trim()
-
-      // Get wine suggestions
-      const wines = await this.prisma.wine.findMany({
-        where: {
-          isActive: true,
-          OR: [
-            { name: { contains: searchQuery, mode: 'insensitive' as const } },
-            { producer: { contains: searchQuery, mode: 'insensitive' as const } },
-            { region: { contains: searchQuery, mode: 'insensitive' as const } }
-          ]
-        },
-        select: {
-          id: true,
-          name: true,
-          producer: true,
-          region: true
-        },
-        take: limit,
-        orderBy: { name: 'asc' }
-      })
-
-      // Get unique producers matching the query
-      const producers = await this.prisma.wine.findMany({
-        where: {
-          isActive: true,
-          producer: { contains: searchQuery, mode: 'insensitive' as const }
-        },
-        select: { producer: true },
-        distinct: ['producer'],
-        take: 5,
-        orderBy: { producer: 'asc' }
-      })
-
-      // Get unique regions matching the query
-      const regions = await this.prisma.wine.findMany({
-        where: {
-          isActive: true,
-          region: { contains: searchQuery, mode: 'insensitive' as const }
-        },
-        select: { region: true },
-        distinct: ['region'],
-        take: 5,
-        orderBy: { region: 'asc' }
-      })
-
-      return {
-        wines,
-        producers: producers.map(p => p.producer),
-        regions: regions.map(r => r.region)
-      }
-    } catch (error) {
-      logger.error('Error getting search suggestions:', error)
-      throw new AppError('Failed to get search suggestions', 500)
-    }
-  }
-
-  /**
-   * Get filter options for the frontend
-   */
-  async getFilterOptions(): Promise<{
-    regions: string[];
-    producers: string[];
-    vintages: { min: number; max: number };
-    priceRanges: { currency: string; min: number; max: number }[];
-  }> {
-    try {
-      // Get unique regions
-      const regions = await this.prisma.wine.findMany({
-        where: { isActive: true },
-        select: { region: true },
-        distinct: ['region'],
-        orderBy: { region: 'asc' }
-      })
-
-      // Get unique producers
-      const producers = await this.prisma.wine.findMany({
-        where: { isActive: true },
-        select: { producer: true },
-        distinct: ['producer'],
-        orderBy: { producer: 'asc' }
-      })
-
-      // Get vintage range
-      const vintageStats = await this.prisma.wine.aggregate({
-        where: { isActive: true },
-        _min: { vintage: true },
-        _max: { vintage: true }
-      })
-
-      // Get price ranges by currency
-      const priceStats = await this.prisma.winePrice.groupBy({
-        by: ['currency'],
-        where: { isActive: true },
-        _min: { price: true },
-        _max: { price: true }
-      })
-
-      return {
-        regions: regions.map(r => r.region),
-        producers: producers.map(p => p.producer),
-        vintages: {
-          min: vintageStats._min.vintage || new Date().getFullYear() - 50,
-          max: vintageStats._max.vintage || new Date().getFullYear()
-        },
-        priceRanges: priceStats.map(stat => ({
-          currency: stat.currency,
-          min: parseFloat(stat._min.price?.toString() || '0'),
-          max: parseFloat(stat._max.price?.toString() || '0')
-        }))
-      }
-    } catch (error) {
-      logger.error('Error getting filter options:', error)
-      throw new AppError('Failed to get filter options', 500)
-    }
-  }
-
-  /**
-   * Get wine categories with counts
-   */
-  async getCategories(): Promise<Array<{ category: WineCategory; count: number }>> {
-    try {
-      const categories = await this.prisma.wine.groupBy({
-        by: ['category'],
-        where: { isActive: true },
-        _count: {
-          id: true
-        }
-      })
-
-      return categories.map(cat => ({
-        category: cat.category as WineCategory,
-        count: cat._count.id
-      }))
-    } catch (error) {
-      logger.error('Error fetching categories:', error)
-      throw new AppError('Failed to fetch categories', 500)
     }
   }
 
@@ -536,16 +223,10 @@ export class ProductService {
           isActive: true
         },
         take: limit,
+        orderBy: { createdAt: 'desc' },
         include: {
-          prices: {
-            where: { isActive: true }
-          },
-          inventory: true,
-          images: {
-            where: { isPrimary: true }
-          }
-        },
-        orderBy: { createdAt: 'desc' }
+          specification: true
+        }
       })
 
       return wines.map(this.transformWineData)
@@ -556,21 +237,206 @@ export class ProductService {
   }
 
   /**
-   * Build Prisma where clause from filters
+   * Get search suggestions
    */
-  private buildWhereClause(filters: WineFilters) {
-    const where: any = { isActive: true }
+  async getSearchSuggestions(query: string, limit: number = 10): Promise<{
+    wines: Array<{ id: string; name: string; producer: string; region: string }>;
+    producers: string[];
+    regions: string[];
+  }> {
+    try {
+      if (!query.trim()) {
+        return { wines: [], producers: [], regions: [] }
+      }
 
-    if (filters.category && filters.category.length > 0) {
-      where.category = { in: filters.category }
+      const searchQuery = query.trim()
+
+      const [wines, producers, regions] = await Promise.all([
+        this.prisma.wine.findMany({
+          where: {
+            isActive: true,
+            OR: [
+              { name: { contains: searchQuery } },
+              { producer: { contains: searchQuery } },
+              { region: { contains: searchQuery } }
+            ]
+          },
+          select: {
+            id: true,
+            name: true,
+            producer: true,
+            region: true
+          },
+          take: limit,
+          orderBy: { name: 'asc' }
+        }),
+        this.prisma.wine.findMany({
+          where: {
+            isActive: true,
+            producer: { contains: searchQuery }
+          },
+          select: { producer: true },
+          distinct: ['producer'],
+          take: 5,
+          orderBy: { producer: 'asc' }
+        }),
+        this.prisma.wine.findMany({
+          where: {
+            isActive: true,
+            region: { contains: searchQuery }
+          },
+          select: { region: true },
+          distinct: ['region'],
+          take: 5,
+          orderBy: { region: 'asc' }
+        })
+      ])
+
+      return {
+        wines,
+        producers: producers.map((p: any) => p.producer),
+        regions: regions.map((r: any) => r.region)
+      }
+    } catch (error) {
+      logger.error('Error getting search suggestions:', error)
+      throw new AppError('Failed to get search suggestions', 500)
+    }
+  }
+
+  /**
+   * Get filter options with counts
+   */
+  async getFilterOptions(): Promise<{
+    regions: Array<{ name: string; count: number }>;
+    producers: Array<{ name: string; count: number }>;
+    vintages: { min: number; max: number };
+    priceRanges: Array<{ currency: string; min: number; max: number }>;
+    categories: Array<{ name: string; count: number }>;
+  }> {
+    try {
+      const [regionGroups, producerGroups, vintageStats, categoryGroups] = await Promise.all([
+        this.prisma.wine.groupBy({
+          by: ['region'],
+          where: { isActive: true },
+          _count: { id: true },
+          orderBy: { region: 'asc' }
+        }),
+        this.prisma.wine.groupBy({
+          by: ['producer'],
+          where: { isActive: true },
+          _count: { id: true },
+          orderBy: { producer: 'asc' }
+        }),
+        this.prisma.wine.aggregate({
+          where: { isActive: true },
+          _min: { vintage: true },
+          _max: { vintage: true }
+        }),
+        this.prisma.wine.groupBy({
+          by: ['category'],
+          where: { isActive: true },
+          _count: { id: true },
+          orderBy: { category: 'asc' }
+        })
+      ])
+
+      return {
+        regions: regionGroups.map((r: any) => ({
+          name: r.region,
+          count: r._count.id
+        })),
+        producers: producerGroups.map((p: any) => ({
+          name: p.producer,
+          count: p._count.id
+        })),
+        vintages: {
+          min: vintageStats._min.vintage || new Date().getFullYear() - 50,
+          max: vintageStats._max.vintage || new Date().getFullYear()
+        },
+        priceRanges: [],
+        categories: categoryGroups.map((c: any) => ({
+          name: c.category,
+          count: c._count.id
+        }))
+      }
+    } catch (error) {
+      logger.error('Error getting filter options:', error)
+      throw new AppError('Failed to get filter options', 500)
+    }
+  }
+
+  /**
+   * Get categories with counts
+   */
+  async getCategories(): Promise<Array<{ category: WineCategory; count: number }>> {
+    try {
+      const categories = await this.prisma.wine.groupBy({
+        by: ['category'],
+        where: { isActive: true },
+        _count: {
+          id: true
+        }
+      })
+
+      return categories.map((cat: any) => ({
+        category: cat.category as WineCategory,
+        count: cat._count.id
+      }))
+    } catch (error) {
+      logger.error('Error fetching categories:', error)
+      throw new AppError('Failed to fetch categories', 500)
+    }
+  }
+
+  /**
+   * Build where clause for filtering
+   */
+  private buildWhereClause(filters: WineFilters): any {
+    const where: any = {
+      isActive: true
+    }
+
+    if (filters.search) {
+      where.OR = [
+        { name: { contains: filters.search } },
+        { description: { contains: filters.search } },
+        { producer: { contains: filters.search } },
+        { region: { contains: filters.search } }
+      ]
+    }
+
+    if (filters.category) {
+      where.category = { in: Array.isArray(filters.category) ? filters.category : [filters.category] }
     }
 
     if (filters.region && filters.region.length > 0) {
-      where.region = { in: filters.region }
+      // Support partial matching for regions (e.g., "Burgundy" matches "Burgundy & Champagne, France")
+      console.log('REGION FILTER:', filters.region)
+      if (filters.region.length === 1) {
+        // Single region: use contains for partial matching
+        where.region = { contains: filters.region[0] }
+        console.log('WHERE REGION:', where.region)
+      } else {
+        // Multiple regions: use OR with contains for each
+        const regionConditions = filters.region.map(region => ({
+          region: { contains: region }
+        }))
+        
+        if (where.OR) {
+          // If OR already exists (from search), wrap both in AND
+          where.AND = [
+            { OR: where.OR },
+            { OR: regionConditions }
+          ]
+          delete where.OR
+        } else {
+          where.OR = regionConditions
+        }
+      }
     }
 
-    if (filters.producer && filters.producer.length > 0) {
-      where.producer = { in: filters.producer }
+    if (filters.producer) {
+      where.producer = { in: Array.isArray(filters.producer) ? filters.producer : [filters.producer] }
     }
 
     if (filters.vintage) {
@@ -579,14 +445,17 @@ export class ProductService {
       if (filters.vintage.max) where.vintage.lte = filters.vintage.max
     }
 
-    if (filters.price && filters.price.currency) {
-      where.prices = {
-        some: {
-          currency: filters.price.currency,
-          isActive: true,
-          ...(filters.price.min && { price: { gte: filters.price.min } }),
-          ...(filters.price.max && { price: { lte: filters.price.max } })
-        }
+    if (filters.price) {
+      where.price = {}
+      if (filters.price.min !== undefined) where.price.gte = filters.price.min
+      if (filters.price.max !== undefined) where.price.lte = filters.price.max
+      // Note: Currency filtering would require a more complex query with price table joins
+    }
+
+    if (filters.availability !== undefined) {
+      // Assuming availability means stock > 0
+      if (filters.availability) {
+        where.stock = { gt: 0 }
       }
     }
 
@@ -594,119 +463,77 @@ export class ProductService {
       where.isFeatured = filters.featured
     }
 
-    if (filters.availability !== undefined && filters.availability) {
-      where.inventory = {
-        some: {
-          quantity: { gt: 0 }
-        }
-      }
-    }
-
     return where
   }
 
   /**
-   * Build Prisma orderBy clause
+   * Build order by clause
    */
-  private buildOrderByClause(sortBy: string, sortOrder: 'asc' | 'desc') {
+  private buildOrderByClause(sortBy: string, sortOrder: string): any {
+    const orderBy: any = {}
+    
     switch (sortBy) {
       case 'name':
-        return { name: sortOrder }
+        orderBy.name = sortOrder
+        break
       case 'vintage':
-        return { vintage: sortOrder }
-      case 'price':
-        return { createdAt: sortOrder } // Fallback since price sorting is complex
-      case 'rating':
-        return { createdAt: sortOrder } // Fallback since rating sorting is complex
+        orderBy.vintage = sortOrder
+        break
+      case 'createdAt':
       default:
-        return { createdAt: sortOrder }
+        orderBy.createdAt = sortOrder
+        break
     }
+
+    return orderBy
   }
 
   /**
-   * Transform Prisma wine data to Wine interface
+   * Transform wine data for API response
    */
-  private transformWineData(wine: any): Wine {
+  private transformWineData = (wine: any): Wine => {
     return {
       id: wine.id,
       name: wine.name,
       producer: wine.producer,
+      description: wine.description,
       region: wine.region,
       vintage: wine.vintage,
       category: wine.category,
-      description: wine.description,
-      tastingNotes: wine.tastingNotes || undefined,
+      tastingNotes: wine.tastingNotes,
       alcoholContent: wine.alcoholContent,
       bottleSize: wine.bottleSize,
-      sku: wine.sku,
+      sku: wine.sku || '',
+      // Price fields
+      price: wine.price || wine.currentPrice || 0,
+      currentPrice: wine.currentPrice || wine.price || 0,
+      originalPrice: wine.originalPrice || wine.currentPrice || wine.price || 0,
+      discountPercent: wine.discountPercent || 0,
+      currency: wine.currency || 'EUR',
+      // Stock and availability
+      stock: wine.stock || 0,
       isActive: wine.isActive,
       isFeatured: wine.isFeatured,
       isNftAvailable: wine.isNftAvailable,
+      // Image
+      imageUrl: wine.imageUrl || '',
       createdAt: wine.createdAt,
       updatedAt: wine.updatedAt,
-      prices: wine.prices?.map((price: any) => ({
-        id: price.id,
-        wineId: price.wineId,
-        currency: price.currency,
-        price: parseFloat(price.price.toString()),
-        isActive: price.isActive,
-        createdAt: price.createdAt,
-        updatedAt: price.updatedAt
-      })) || [],
-      inventory: wine.inventory?.map((inv: any) => ({
-        id: inv.id,
-        wineId: inv.wineId,
-        quantity: inv.quantity,
-        reservedQty: inv.reservedQty,
-        location: inv.location,
-        lastRestocked: inv.lastRestocked,
-        createdAt: inv.createdAt,
-        updatedAt: inv.updatedAt
-      })) || [],
-      images: wine.images?.map((img: any) => ({
-        id: img.id,
-        wineId: img.wineId,
-        url: img.url,
-        altText: img.altText || undefined,
-        isPrimary: img.isPrimary,
-        sortOrder: img.sortOrder,
-        createdAt: img.createdAt
-      })) || [],
-      specifications: wine.specifications ? {
-        id: wine.specifications.id,
-        wineId: wine.specifications.wineId,
-        grapeVariety: wine.specifications.grapeVariety,
-        servingTemp: wine.specifications.servingTemp || undefined,
-        agingPotential: wine.specifications.agingPotential || undefined,
-        foodPairing: wine.specifications.foodPairing || undefined,
-        awards: wine.specifications.awards,
-        createdAt: wine.specifications.createdAt,
-        updatedAt: wine.specifications.updatedAt
+      prices: [],
+      inventory: [],
+      images: [],
+      specifications: wine.specification ? {
+        id: wine.specification.id,
+        wineId: wine.specification.wineId,
+        grapeVariety: wine.specification.grapeVariety ? JSON.parse(wine.specification.grapeVariety) : [],
+        servingTemp: wine.specification.servingTemp,
+        foodPairing: wine.specification.foodPairing,
+        awards: wine.specification.awards ? JSON.parse(wine.specification.awards) : [],
+        createdAt: wine.specification.createdAt,
+        updatedAt: wine.specification.updatedAt
       } : undefined,
-      reviews: wine.reviews?.map((review: any) => ({
-        id: review.id,
-        userId: review.userId,
-        wineId: review.wineId,
-        rating: review.rating,
-        title: review.title || undefined,
-        comment: review.comment || undefined,
-        isVerified: review.isVerified,
-        createdAt: review.createdAt,
-        updatedAt: review.updatedAt
-      })) || [],
-      nfts: wine.nfts?.map((nft: any) => ({
-        id: nft.id,
-        wineId: nft.wineId,
-        tokenId: nft.tokenId,
-        contractAddress: nft.contractAddress,
-        blockchain: nft.blockchain,
-        metadataUri: nft.metadataUri,
-        ownerAddress: nft.ownerAddress || undefined,
-        isForSale: nft.isForSale,
-        price: nft.price ? parseFloat(nft.price.toString()) : undefined,
-        createdAt: nft.createdAt,
-        updatedAt: nft.updatedAt
-      })) || []
+      reviews: [],
+      nfts: []
     }
   }
 }

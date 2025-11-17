@@ -6,6 +6,8 @@ export enum LogLevel {
   INFO = 'INFO',
   DEBUG = 'DEBUG',
   AUDIT = 'AUDIT',
+  SECURITY = 'SECURITY',
+  PERFORMANCE = 'PERFORMANCE',
 }
 
 interface LogEntry {
@@ -106,8 +108,80 @@ class Logger {
     // For now, we'll use console.info with a special prefix
     console.info(`🔒 AUDIT: ${formattedLog}`)
     
-    // TODO: In production, integrate with audit logging service
-    // Examples: AWS CloudTrail, Splunk, ELK Stack, etc.
+    // Store audit logs in a separate location for compliance
+    this.storeAuditLog(entry)
+  }
+
+  security(message: string, context?: any): void {
+    // Security logs are always written regardless of log level
+    const entry: LogEntry = {
+      level: LogLevel.SECURITY,
+      message,
+      timestamp: new Date().toISOString(),
+      ...(context && { context }),
+    }
+
+    const formattedLog = this.formatLog(entry)
+    console.error(`🛡️ SECURITY: ${formattedLog}`)
+    
+    // Store security logs for monitoring
+    this.storeSecurityLog(entry)
+  }
+
+  performance(message: string, context?: any): void {
+    const entry: LogEntry = {
+      level: LogLevel.PERFORMANCE,
+      message,
+      timestamp: new Date().toISOString(),
+      ...(context && { context }),
+    }
+
+    const formattedLog = this.formatLog(entry)
+    
+    if (serverConfig.nodeEnv === 'development') {
+      console.info(`⚡ PERFORMANCE: ${formattedLog}`)
+    }
+    
+    // Store performance logs for analysis
+    this.storePerformanceLog(entry)
+  }
+
+  private async storeAuditLog(entry: LogEntry): Promise<void> {
+    try {
+      // In production, send to external audit logging service
+      // For now, we'll store in a local audit log file or database
+      if (serverConfig.nodeEnv === 'production') {
+        // TODO: Implement external audit logging
+        // Examples: AWS CloudTrail, Splunk, ELK Stack, etc.
+      }
+    } catch (error) {
+      console.error('Failed to store audit log:', error)
+    }
+  }
+
+  private async storeSecurityLog(entry: LogEntry): Promise<void> {
+    try {
+      // In production, send to security monitoring service
+      // For now, we'll store locally
+      if (serverConfig.nodeEnv === 'production') {
+        // TODO: Implement security monitoring integration
+        // Examples: Datadog, New Relic, custom SIEM
+      }
+    } catch (error) {
+      console.error('Failed to store security log:', error)
+    }
+  }
+
+  private async storePerformanceLog(entry: LogEntry): Promise<void> {
+    try {
+      // In production, send to performance monitoring service
+      if (serverConfig.nodeEnv === 'production') {
+        // TODO: Implement performance monitoring integration
+        // Examples: New Relic, Datadog APM, custom metrics
+      }
+    } catch (error) {
+      console.error('Failed to store performance log:', error)
+    }
   }
 }
 

@@ -12,10 +12,14 @@ router.post('/crypto/calculate',
   validateRequest(paymentValidation.calculateCryptoAmount), 
   paymentController.calculateCryptoAmount
 );
+router.get('/crypto/wallets', paymentController.getAllWalletAddresses);
+router.get('/crypto/wallet/:currency', 
+  validateRequest(paymentValidation.getWalletAddress), 
+  paymentController.getWalletAddress
+);
 
 // Webhook routes (no auth required)
 router.post('/crypto/callback', paymentController.handleCryptoCallback);
-router.post('/stripe/webhook', paymentController.handleStripeWebhook);
 
 // Protected routes
 router.use(authenticateToken);
@@ -27,20 +31,16 @@ router.post('/crypto/initiate',
 
 router.get('/crypto/verify/:paymentId', paymentController.verifyCryptoPayment);
 
-router.post('/stripe/initiate', 
-  validateRequest(paymentValidation.initiateStripePayment), 
-  paymentController.initiateStripePayment
-);
-
-router.post('/stripe/create-intent',
-  validateRequest(paymentValidation.createStripePaymentIntent),
-  paymentController.createStripePaymentIntent
-);
-
-router.post('/stripe/retry/:paymentIntentId',
-  paymentController.retryStripePayment
-);
-
 router.get('/status/:orderId', paymentController.getPaymentStatus);
+
+router.get('/details/:paymentId', paymentController.getPaymentDetails);
+
+router.get('/receipt/:paymentId', paymentController.generateReceipt);
+
+// Admin routes (require admin authentication)
+router.put('/status/:paymentId', 
+  validateRequest(paymentValidation.updatePaymentStatus), 
+  paymentController.updatePaymentStatus
+);
 
 export { router as paymentRoutes };
